@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dinlet</title>
+<meta name="theme-color" content="#0b0b10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dinlet">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="logo"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 12h2M7 8v8M11 4v16M15 7v10M19 10v4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>Dinlet</div>
+  <button class="icon-btn" id="btnSettings" aria-label="Ayarlar">⚙︎</button>
+</header>
+
+<main>
+  <section id="vHome" class="view">
+    <h2>Devam et</h2>
+    <div id="recent" class="recent"></div>
+
+    <h2>Dinle</h2>
+    <div class="grid3">
+      <button class="tile" data-act="file"><span>📄</span>Dosya</button>
+      <button class="tile" data-act="scan"><span>📷</span>Tara</button>
+      <button class="tile" data-act="link"><span>🔗</span>Bağlantı</button>
+      <button class="tile" data-act="paste"><span>T</span>Yapıştır</button>
+      <button class="tile" data-act="dictate"><span>🎙</span>Sesle Yazdır</button>
+      <button class="tile" data-act="add"><span>＋</span>Ekle</button>
+    </div>
+  </section>
+
+  <section id="vLib" class="view" hidden>
+    <div class="libhead">
+      <h1>Kütüphane</h1>
+      <input id="search" type="search" placeholder="Ara">
+    </div>
+    <div class="chips" id="chips">
+      <button class="chip on" data-f="all">Tümü</button>
+      <button class="chip" data-f="scan">Taramalar</button>
+      <button class="chip" data-f="pdf">PDF</button>
+      <button class="chip" data-f="text">Metin</button>
+    </div>
+    <ul id="libList" class="liblist"></ul>
+  </section>
+</main>
+
+<div id="mini" class="mini" hidden>
+  <div class="mini-cover" id="miniCover"></div>
+  <div class="mini-info" id="miniOpen"><b id="miniTitle"></b><small id="miniTime"></small></div>
+  <button class="icon-btn" id="miniPlay">▶</button>
+  <button class="icon-btn" id="miniClose">✕</button>
+</div>
+
+<nav class="bottom">
+  <button class="nav on" data-v="vHome"><span>⌂</span>Ev</button>
+  <button class="nav" data-v="vLib"><span>☰</span>Kütüphane</button>
+  <button class="fab" data-act="add" aria-label="Ekle">＋</button>
+</nav>
+
+<!-- Oynatıcı -->
+<div id="player" class="player" hidden>
+  <div class="p-head">
+    <button class="icon-btn" id="pClose" aria-label="Küçült"><svg viewBox="0 0 24 24" width="24" height="24"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg></button>
+    <b id="pTitle"></b>
+    <button class="icon-btn" id="pMore">⋯</button>
+  </div>
+  <div id="pText" class="p-text"></div>
+  <div class="p-ctrl">
+    <div class="p-meta"><span id="pPage"></span><span id="pTime"></span></div>
+    <input id="pSeek" type="range" min="0" max="0" value="0">
+    <div class="p-btns">
+      <button class="icon-btn" id="pVoice" title="Ses">🗣</button>
+      <button class="icon-btn big" id="pBack" title="Önceki cümle">⏮</button>
+      <button class="play" id="pPlay">▶</button>
+      <button class="icon-btn big" id="pFwd" title="Sonraki cümle">⏭</button>
+      <button class="speed" id="pSpeed">1×</button>
+    </div>
+  </div>
+</div>
+
+<!-- Alt sayfalar -->
+<div id="sheetBg" class="sheet-bg" hidden></div>
+
+<div class="sheet" id="sAdd" hidden>
+  <h3>Ekle</h3>
+  <button class="row" data-act="scan">📷 Kamerayla sayfa tara</button>
+  <button class="row" data-act="photos">🖼 Fotoğraflardan seç</button>
+  <button class="row" data-act="file">📄 Dosya aktar (PDF, TXT, resim)</button>
+  <button class="row" data-act="link">🔗 Bağlantı yapıştır</button>
+  <button class="row" data-act="paste">T Metin yaz veya yapıştır</button>
+  <button class="row" data-act="dictate">🎙 Sesle yazdır</button>
+</div>
+
+<div class="sheet" id="sPaste" hidden>
+  <h3>Metin</h3>
+  <input id="pasteTitle" placeholder="Başlık (isteğe bağlı)">
+  <textarea id="pasteText" rows="9" placeholder="Metni buraya yaz ya da yapıştır"></textarea>
+  <button class="primary" id="pasteSave">Kaydet ve dinle</button>
+</div>
+
+<div class="sheet" id="sLink" hidden>
+  <h3>Bağlantı</h3>
+  <input id="linkUrl" type="url" placeholder="https://…">
+  <p class="hint">Sayfadaki yazı çekilip okunur.</p>
+  <button class="primary" id="linkSave">Getir</button>
+</div>
+
+<div class="sheet" id="sDictate" hidden>
+  <h3>Sesle yazdır</h3>
+  <textarea id="dictText" rows="8" placeholder="Konuşmaya başla…"></textarea>
+  <div class="rowbtns">
+    <button id="dictToggle" class="secondary">● Kaydı başlat</button>
+    <button class="primary" id="dictSave">Kaydet</button>
+  </div>
+</div>
+
+<div class="sheet" id="sSettings" hidden>
+  <h3>Okuma ayarları</h3>
+  <label>Ses<select id="voiceSel"></select></label>
+  <label>Hız <b id="rateLbl"></b><input id="rateIn" type="range" min="0.5" max="3" step="0.05"></label>
+  <label>Yazı boyu<input id="fontIn" type="range" min="14" max="28" step="1"></label>
+  <button class="secondary" id="voiceTest">Sesi dene</button>
+  <p class="hint">Sesler telefonun kendi sesleridir. iPhone'da daha iyi Türkçe ses için: Ayarlar → Erişilebilirlik → Seslendirilen İçerik → Sesler → Türkçe → "Gelişmiş" sesi indir.</p>
+</div>
+
+<div class="sheet" id="sDoc" hidden>
+  <h3 id="docTitle"></h3>
+  <button class="row" id="docRename">✎ Yeniden adlandır</button>
+  <button class="row" id="docRestart">↺ Baştan başla</button>
+  <button class="row" id="docCopy">⧉ Metni kopyala</button>
+  <button class="row danger" id="docDelete">🗑 Sil</button>
+</div>
+
+<div id="busy" class="busy" hidden>
+  <div class="busy-box"><div class="spin"></div><b id="busyMsg">Hazırlanıyor…</b><div class="bar"><i id="busyBar"></i></div></div>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<input type="file" id="inFile" accept=".pdf,.txt,.md,application/pdf,text/plain,image/*" hidden>
+<input type="file" id="inScan" accept="image/*" capture="environment" hidden>
+<input type="file" id="inPhotos" accept="image/*" multiple hidden>
+
+<script src="app.js"></script>
+</body>
+</html>
