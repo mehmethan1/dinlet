@@ -86,6 +86,12 @@ main{padding:0 16px;max-width:720px;margin:0 auto}
 .primary{background:var(--acc);border-radius:14px;padding:14px;font-weight:600}
 .secondary{background:var(--card2);border-radius:14px;padding:14px}
 .rowbtns{display:flex;gap:10px}.rowbtns>*{flex:1}
+.seg{display:flex;background:var(--card2);border-radius:14px;padding:4px;gap:4px}
+.seg button{flex:1;padding:10px;border-radius:10px;font-size:14px;color:var(--mut)}
+.seg button.on{background:var(--acc);color:#fff}
+#devBox,#gemBox{display:flex;flex-direction:column;gap:10px}
+.play.wait{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.5}}
 .hint{color:var(--mut);font-size:13px;margin:0}
 
 .busy{position:fixed;inset:0;background:#000b;z-index:30;display:grid;place-items:center}

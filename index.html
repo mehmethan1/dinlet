@@ -123,11 +123,25 @@
 
 <div class="sheet" id="sSettings" hidden>
   <h3>Okuma ayarları</h3>
-  <label>Ses<select id="voiceSel"></select></label>
+  <div class="seg" id="engSeg">
+    <button data-e="device">📱 Telefon sesi</button>
+    <button data-e="gemini">✨ Gemini sesi</button>
+  </div>
+  <div id="devBox"><label>Ses<select id="voiceSel"></select></label></div>
+  <div id="gemBox" hidden>
+    <label>Gemini ses<select id="gVoiceSel"></select></label>
+    <label>Kalite<select id="gModelSel">
+      <option value="gemini-3.8-flash-tts">En doğal (Flash)</option>
+      <option value="gemini-3.8-flash-lite-tts">Daha hızlı (Flash-Lite)</option>
+    </select></label>
+    <label>Gemini anahtarı<input id="gKey" type="password" autocomplete="off" placeholder="Anahtarı buraya yapıştır"></label>
+    <p class="hint" id="gQuota"></p>
+    <p class="hint">Ücretsiz hesapta her model için günde yaklaşık 10 istek var (bir istek ≈ 5 dakikaya kadar okuma). Biri bitince diğerine, ikisi de bitince telefon sesine geçilir. Dinlenen sesler telefonda saklanır, tekrar dinlemek hak harcamaz. Anahtar sadece bu cihazda durur.</p>
+  </div>
   <label>Hız <b id="rateLbl"></b><input id="rateIn" type="range" min="0.5" max="3" step="0.05"></label>
   <label>Yazı boyu<input id="fontIn" type="range" min="14" max="28" step="1"></label>
   <button class="secondary" id="voiceTest">Sesi dene</button>
-  <p class="hint">Sesler telefonun kendi sesleridir. iPhone'da daha iyi Türkçe ses için: Ayarlar → Erişilebilirlik → Seslendirilen İçerik → Sesler → Türkçe → "Gelişmiş" sesi indir.</p>
+  <p class="hint" id="devHint">Sesler telefonun kendi sesleridir. iPhone'da daha iyi Türkçe ses için: Ayarlar → Erişilebilirlik → Seslendirilen İçerik → Sesler → Türkçe → "Gelişmiş" sesi indir.</p>
 </div>
 
 <div class="sheet" id="sDoc" hidden>

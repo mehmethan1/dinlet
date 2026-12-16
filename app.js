@@ -7,14 +7,18 @@ const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','
 const DB = (() => {
   let dbp;
   const open = () => dbp || (dbp = new Promise((ok, no) => {
-    const r = indexedDB.open('dinlet', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('docs', { keyPath: 'id' });
+    const r = indexedDB.open('dinlet', 2);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('docs')) db.createObjectStore('docs', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio');   // Gemini sesleri (blob)
+    };
     r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
   }));
-  const tx = async (mode, fn) => {
+  const tx = async (mode, fn, name = 'docs') => {
     const db = await open();
     return new Promise((ok, no) => {
-      const t = db.transaction('docs', mode), st = t.objectStore('docs');
+      const t = db.transaction(name, mode), st = t.objectStore(name);
       const r = fn(st); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error);
     });
   };
@@ -22,6 +26,9 @@ const DB = (() => {
     all: () => tx('readonly', s => s.getAll()),
     put: d => tx('readwrite', s => s.put(d)),
     del: id => tx('readwrite', s => s.delete(id)),
+    aget: k => tx('readonly', s => s.get(k), 'audio'),
+    aput: (k, blob) => tx('readwrite', s => s.put(blob, k), 'audio'),
+    adelDoc: id => tx('readwrite', s => s.delete(IDBKeyRange.bound(id + '|', id + '|￿')), 'audio'),
   };
 })();
 
@@ -35,7 +42,10 @@ let docs = [];
 let cur = null;            // açık belge
 let sents = [];            // {t, p, g, c (kümülatif karakter)}
 let idx = 0, playing = false, token = 0, filter = 'all';
-const S = { rate: store.get('rate', 1), voice: store.get('voice', ''), font: store.get('font', 18) };
+const S = { rate: store.get('rate', 1), voice: store.get('voice', ''), font: store.get('font', 18),
+  engine: store.get('engine', 'device'), gvoice: store.get('gvoice', 'Kore'), gmodel: store.get('gmodel', 'gemini-3.8-flash-tts'), gkey: store.get('gkey', '') };
+// Anahtar bağlantıyla da gelebilir: …/dinlet/#gkey=XXXX (sunucuya gitmez, kaydedilip adresten silinir)
+(() => { const m = location.hash.match(/gkey=([^&]+)/); if (m) { S.gkey = decodeURIComponent(m[1]); S.engine = 'gemini'; store.set('gkey', S.gkey); store.set('engine', 'gemini'); history.replaceState(null, '', location.pathname); } })();
 const CPS = 15; // 1× hızda saniyede yaklaşık karakter
 
 /* ---------- Metin işleme ---------- */
@@ -51,7 +61,12 @@ function cleanOCR(t) {
 }
 function splitSentences(text) {
   const out = [];
-  const parts = text.match(/[^.!?…]+(?:[.!?…]+["'”»)]*|$)\s*/g) || [];
+  const raw = text.match(/[^.!?…]+(?:[.!?…]+["'”»)]*|$)\s*/g) || [], parts = [];
+  for (const s of raw) {   // "3. cümle", "Dr. Ali", "vb. şeyler" gibi yerlerde bölme
+    const prev = parts[parts.length - 1];
+    if (prev && (/(^|\s)(\d+|[A-ZÇĞİÖŞÜ]|Dr|Prof|Doç|vb|vs|bkz|örn|s|sf|No)\.\s*$/.test(prev) || /^\s*\p{Ll}/u.test(s))) parts[parts.length - 1] += s;
+    else parts.push(s);
+  }
   for (let s of parts) {
     s = s.trim(); if (!s) continue;
     while (s.length > 260) {                    // çok uzun cümleyi virgülden böl
@@ -289,6 +304,7 @@ function speakFrom(i) {
   if (!synth) return toast('Bu tarayıcı sesli okumayı desteklemiyor');
   const my = ++token; const busySynth = synth.speaking || synth.pending; synth.cancel();
   if (i >= sents.length) { setPlaying(false); idx = sents.length - 1; savePos(); toast('Bitti 🎉'); return; }
+  if (S.engine === 'gemini' && S.gkey) return gemFrom(i, my);
   setIdx(i);
   const u = new SpeechSynthesisUtterance(sents[i].t);
   const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'tr-TR';
@@ -302,14 +318,179 @@ function speakFrom(i) {
 /* iOS sesi ilk dokunuşta açar; sonradan (ör. tarama bitince) otomatik okuyabilmek için */
 document.addEventListener('touchend', function unlock() {
   if (synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); }
-  document.removeEventListener('touchend', unlock);
+  unlockAudio();
 }, { once: true });
+
+/* ---------- Gemini sesleri ---------- */
+const GVOICES = [
+  ['Kore', 'kadın', 'kararlı'], ['Zephyr', 'kadın', 'parlak'], ['Leda', 'kadın', 'genç'], ['Aoede', 'kadın', 'ferah'],
+  ['Callirrhoe', 'kadın', 'rahat'], ['Autonoe', 'kadın', 'parlak'], ['Despina', 'kadın', 'yumuşak'], ['Erinome', 'kadın', 'net'],
+  ['Laomedeia', 'kadın', 'neşeli'], ['Achernar', 'kadın', 'yumuşacık'], ['Gacrux', 'kadın', 'olgun'], ['Pulcherrima', 'kadın', 'atılgan'],
+  ['Vindemiatrix', 'kadın', 'nazik'], ['Sulafat', 'kadın', 'sıcak'],
+  ['Charon', 'erkek', 'bilgilendirici'], ['Puck', 'erkek', 'neşeli'], ['Fenrir', 'erkek', 'heyecanlı'], ['Orus', 'erkek', 'kararlı'],
+  ['Enceladus', 'erkek', 'nefesli'], ['Iapetus', 'erkek', 'net'], ['Umbriel', 'erkek', 'rahat'], ['Algieba', 'erkek', 'yumuşak'],
+  ['Algenib', 'erkek', 'boğuk'], ['Rasalgethi', 'erkek', 'bilgilendirici'], ['Alnilam', 'erkek', 'kararlı'], ['Schedar', 'erkek', 'dengeli'],
+  ['Achird', 'erkek', 'samimi'], ['Zubenelgenubi', 'erkek', 'gündelik'], ['Sadachbia', 'erkek', 'canlı'], ['Sadaltager', 'erkek', 'bilgili'],
+];
+$('#gVoiceSel').innerHTML = ['kadın', 'erkek'].map(g => `<optgroup label="${g === 'kadın' ? 'Kadın' : 'Erkek'}">` +
+  GVOICES.filter(v => v[1] === g).map(v => `<option value="${v[0]}">${v[0]} – ${v[2]}</option>`).join('') + '</optgroup>').join('');
+
+const au = new Audio(); au.preload = 'auto';
+let silentURL = null, unlocked = false;
+function wavFromPCM(pcm, rate = 24000) {
+  const h = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); w(8, 'WAVEfmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+  h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.length, true);
+  return new Blob([h.buffer, pcm], { type: 'audio/wav' });
+}
+function unlockAudio() {           // iOS: ses çaları dokunuş anında bir kez çalıştır ki sonradan kendiliğinden çalabilsin
+  if (unlocked) return; unlocked = true;
+  silentURL = silentURL || URL.createObjectURL(wavFromPCM(new Uint8Array(4800)));
+  au.src = silentURL; au.play().catch(e => { if (e.name === 'NotAllowedError') unlocked = false; });
+}
+function setWait(w) { $('#pPlay').classList.toggle('wait', w); }
+
+// Ücretsiz Gemini hakkı az (model başına günde ~10 istek), bu yüzden:
+// ilk parça kısa (ses çabuk başlasın), sonrakiler uzun; üretilen sesler cihazda saklanır, geri sarınca tekrar istenmez.
+const GMODELS = { 'gemini-3.8-flash-tts': 'Flash', 'gemini-3.8-flash-lite-tts': 'Lite' };
+const DAILY = 10;
+const qDay = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10);   // Google günü (Pasifik saati) yaklaşık
+function quota() { let q = store.get('gq', {}); if (q.day !== qDay()) q = { day: qDay() }; return q; }
+function useQuota(m, n) { const q = quota(); q[m] = n == null ? (q[m] || 0) + 1 : n; store.set('gq', q); showQuota(); }
+const left = m => Math.max(0, DAILY - (quota()[m] || 0));
+function showQuota() { const el = $('#gQuota'); if (el) el.textContent = 'Bugün kalan ücretsiz istek: ' + Object.entries(GMODELS).map(([m, n]) => `${n} ${left(m)}/${DAILY}`).join(' · '); }
+
+function buildChunks() {}
+function chunkFrom(a, max) {
+  let b = a, len = sents[a].t.length;
+  while (b + 1 < sents.length && len + sents[b + 1].t.length + 1 <= max) len += sents[++b].t.length + 1;
+  return { a, b };
+}
+const chunkText = c => sents.slice(c.a, c.b + 1).reduce((t, s, i, arr) =>
+  t + s.t + (i < arr.length - 1 ? (arr[i + 1].g !== s.g || arr[i + 1].p !== s.p ? '\n\n' : ' ') : ''), '');
+const nextSize = c => chunkText(c).length < 1000 ? 1800 : 4500;
+
+async function gemTTS(text, model = S.gmodel) {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gkey },
+    body: JSON.stringify({ contents: [{ parts: [{ text }] }],
+      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: S.gvoice } } } } }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const msg = (j.error && j.error.message) || ('HTTP ' + r.status);
+    const e = new Error(msg); e.status = r.status;
+    e.daily = /per day|PerDay/i.test(JSON.stringify(j));
+    const w = msg.match(/retry in ([\d.]+)s/); e.wait = w ? +w[1] : 0;
+    if (e.daily) useQuota(model, DAILY);
+    throw e;
+  }
+  useQuota(model);
+  const part = ((((j.candidates || [])[0] || {}).content || {}).parts || []).find(p => p.inlineData);
+  if (!part) throw new Error('Ses gelmedi');
+  const bin = Uint8Array.from(atob(part.inlineData.data), c => c.charCodeAt(0));
+  const mt = part.inlineData.mimeType || '';
+  return /wav/i.test(mt) ? new Blob([bin], { type: 'audio/wav' }) : wavFromPCM(bin, +((mt.match(/rate=(\d+)/) || [])[1] || 24000));
+}
+
+// Bu belgede, bu sesle hazırlanmış (ya da hazırlanmakta olan) parçalar
+const inflight = new Map();   // anahtar → {c, p: Promise<blobURL>}
+const urls = new Map();       // anahtar → blobURL
+const akey = c => [cur.id, c.a, c.b, S.gvoice].join('|');
+function findChunk(i) {
+  for (const [k, v] of inflight) if (k.startsWith(cur.id + '|') && k.endsWith('|' + S.gvoice) && v.c.a <= i && i <= v.c.b) return v.c;
+  for (const r of cur.ac || []) if (r.v === S.gvoice && r.a <= i && i <= r.b) return { a: r.a, b: r.b };
+  return null;
+}
+async function fetchWithFallback(text) {
+  const order = [S.gmodel, ...Object.keys(GMODELS).filter(m => m !== S.gmodel)];
+  let last;
+  for (const m of order) {
+    if (!left(m)) continue;
+    try { const b = await gemTTS(text, m); if (m !== S.gmodel) { S.gmodel = m; store.set('gmodel', m); syncSettings(); toast(`${GMODELS[m]} modeline geçildi`); } return b; }
+    catch (e) {
+      last = e;
+      if (e.status === 429 && !e.daily && e.wait && e.wait < 65) { await new Promise(r => setTimeout(r, e.wait * 1000 + 500)); try { return await gemTTS(text, m); } catch (e2) { last = e2; } }
+      if (e.status !== 429) throw e;
+    }
+  }
+  const e = last || new Error('Bugünkü ücretsiz Gemini hakkı bitti'); e.status = 429; e.allGone = true; throw e;
+}
+function chunkAudio(c) {
+  const key = akey(c);
+  if (urls.has(key)) return Promise.resolve(urls.get(key));
+  if (inflight.has(key)) return inflight.get(key).p;
+  const doc = cur;
+  const p = (async () => {
+    let blob = await DB.aget(key).catch(() => null);
+    if (!blob) {
+      blob = await fetchWithFallback(chunkText(c));
+      DB.aput(key, blob).catch(() => {});
+      doc.ac = (doc.ac || []).filter(r => !(r.v === S.gvoice && r.a === c.a && r.b === c.b));
+      doc.ac.push({ a: c.a, b: c.b, v: S.gvoice }); DB.put(doc);
+    }
+    const u = URL.createObjectURL(blob); urls.set(key, u); return u;
+  })();
+  inflight.set(key, { c, p });
+  p.finally(() => inflight.delete(key)).catch(() => {});
+  return p;
+}
+async function gemFrom(i, my) {
+  setIdx(i); markWordAt.last = '';
+  const c = findChunk(i) || chunkFrom(i, 600);
+  setWait(true);
+  let url;
+  try { url = await chunkAudio(c); }
+  catch (e) {
+    if (my !== token) return; setWait(false);
+    if (e.status === 429) { toast('Bugünkü ücretsiz Gemini hakkı bitti, telefon sesiyle devam ediliyor', 4500); S.engine = 'device'; syncSettings(); speakFrom(i); }
+    else if (e.status === 400 || e.status === 403) { setPlaying(false); toast('Gemini anahtarı geçersiz görünüyor. Ayarlardan kontrol et.', 4000); }
+    else { setPlaying(false); toast('Gemini sesi alınamadı: ' + e.message, 4000); }
+    return;
+  }
+  if (my !== token) return;
+  // sonraki parçayı şimdiden hazırla (zaten varsa istek gitmez)
+  if (c.b + 1 < sents.length && !findChunk(c.b + 1)) chunkAudio(chunkFrom(c.b + 1, nextSize(c))).catch(() => {});
+  au.src = url; au.playbackRate = S.rate; au.defaultPlaybackRate = S.rate;
+  const total = chunkText(c).length, before = sents[i].c - sents[c.a].c;
+  const start = () => {
+    if (my !== token) return;
+    if (before > 0 && isFinite(au.duration)) au.currentTime = au.duration * before / total;
+    au.play().then(() => setWait(false)).catch(() => { if (my === token) { setWait(false); setPlaying(false); toast('Çalmak için ▶ tuşuna bas'); } });
+  };
+  if (au.readyState >= 1) start(); else au.addEventListener('loadedmetadata', start, { once: true });
+  au.onended = () => { if (my === token && playing) speakFrom(c.b + 1); };
+  au.ontimeupdate = () => {
+    if (my !== token || !au.duration) return;
+    const pos = sents[c.a].c + (au.currentTime / au.duration) * total;
+    let j = c.a; while (j < c.b && sents[j + 1].c <= pos) j++;
+    if (j !== idx) { setIdx(j); savePos(); }
+    markWordAt(pos - sents[j].c);
+  };
+}
+function markWordAt(ch) {
+  const t = sents[idx].t; ch = Math.floor(ch); if (!(ch >= 0 && ch < t.length)) return;
+  let a = ch; while (a > 0 && /\S/.test(t[a - 1])) a--;
+  let b = ch; while (b < t.length && /\S/.test(t[b])) b++;
+  if (markWordAt.last === idx + ':' + a) return; markWordAt.last = idx + ':' + a;
+  markWord(a, b - a);
+}
+
+/* Kilit ekranı / kulaklık düğmeleri */
+if ('mediaSession' in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler('play', () => !playing && toggle());
+  ms.setActionHandler('pause', () => playing && toggle());
+  ms.setActionHandler('nexttrack', () => jump(idx + 1));
+  ms.setActionHandler('previoustrack', () => jump(idx - 1));
+}
 function setPlaying(p) {
   playing = p; const ic = p ? '❚❚' : '▶';
   $('#pPlay').textContent = ic; $('#miniPlay').textContent = ic;
-  if (!p) { token++; synth && synth.cancel(); savePos(); }
+  if (!p) { token++; synth && synth.cancel(); au.pause(); setWait(false); savePos(); }
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = p ? 'playing' : 'paused';
 }
-function toggle() { if (!cur) return; if (playing) setPlaying(false); else { setPlaying(true); speakFrom(idx); } }
+function toggle() { if (!cur) return; if (playing) setPlaying(false); else { unlockAudio(); setPlaying(true); speakFrom(idx); } }
 function jump(i) { i = Math.max(0, Math.min(sents.length - 1, i)); if (playing) speakFrom(i); else setIdx(i); savePos(); }
 
 /* ---------- Oynatıcı ---------- */
@@ -317,7 +498,8 @@ async function openDoc(id, autoplay) {
   const d = docs.find(x => x.id === id); if (!d) return;
   if (cur && cur.id !== id) setPlaying(false);
   if (!cur || cur.id !== id) {
-    cur = d; sents = buildSentences(d); d.total = sents.length;
+    cur = d; sents = buildSentences(d); d.total = sents.length; buildChunks();
+    if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: d.title, artist: 'Dinlet', artwork: [{ src: d.thumb || 'icon-512.png', sizes: '512x512' }] });
     idx = Math.min(d.pos || 0, sents.length - 1);
     renderText();
   }
@@ -371,7 +553,7 @@ function updateMini() {
 $('#pText').onclick = e => { const s = e.target.closest('.s'); if (s) jump(+s.dataset.i); };
 $('#pPlay').onclick = toggle; $('#miniPlay').onclick = toggle;
 $('#pBack').onclick = () => jump(idx - 1); $('#pFwd').onclick = () => jump(idx + 1);
-$('#pSeek').oninput = e => { if (playing) { token++; synth.cancel(); } setIdx(+e.target.value); };
+$('#pSeek').oninput = e => { if (playing) { token++; synth.cancel(); au.pause(); } setIdx(+e.target.value); };
 $('#pSeek').onchange = e => jump(+e.target.value);
 $('#pClose').onclick = () => { $('#player').hidden = true; document.body.style.overflow = ''; updateMini(); };
 $('#miniOpen').onclick = () => cur && openDoc(cur.id);
@@ -384,13 +566,39 @@ const RATES = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 function applyRate(r, restart = true) {
   S.rate = r; store.set('rate', r);
   $('#pSpeed').textContent = (+r.toFixed(2)) + '×'; $('#rateLbl').textContent = (+r.toFixed(2)) + '×'; $('#rateIn').value = r;
-  updateTime(); if (restart && playing) speakFrom(idx);
+  updateTime();
+  if (S.engine === 'gemini' && S.gkey) { au.playbackRate = r; au.defaultPlaybackRate = r; }
+  else if (restart && playing) speakFrom(idx);
 }
 $('#pSpeed').onclick = () => { const n = RATES.find(x => x > S.rate + 0.01); applyRate(n || RATES[0]); };
 $('#rateIn').oninput = e => applyRate(+e.target.value, false);
 $('#rateIn').onchange = e => applyRate(+e.target.value);
 $('#voiceSel').onchange = e => { S.voice = e.target.value; store.set('voice', S.voice); if (playing) speakFrom(idx); };
-$('#voiceTest').onclick = () => { if (playing) setPlaying(false); synth.cancel(); const u = new SpeechSynthesisUtterance('Merhaba! Bu ses ile okuyacağım.'); const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'tr-TR'; u.rate = S.rate; synth.speak(u); };
+function syncSettings() {
+  $$('#engSeg button').forEach(b => b.classList.toggle('on', b.dataset.e === S.engine));
+  $('#devBox').hidden = $('#devHint').hidden = S.engine !== 'device'; $('#gemBox').hidden = S.engine !== 'gemini';
+  $('#gVoiceSel').value = S.gvoice; $('#gModelSel').value = S.gmodel; $('#gKey').value = S.gkey;
+  showQuota();
+}
+$('#engSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.engine = b.dataset.e; store.set('engine', S.engine); syncSettings(); if (playing) speakFrom(idx); };
+$('#gVoiceSel').onchange = e => { S.gvoice = e.target.value; store.set('gvoice', S.gvoice); if (playing) speakFrom(idx); };
+$('#gModelSel').onchange = e => { S.gmodel = e.target.value; store.set('gmodel', S.gmodel); if (playing) speakFrom(idx); };
+$('#gKey').onchange = e => { S.gkey = e.target.value.trim(); store.set('gkey', S.gkey); };
+$('#voiceTest').onclick = async () => {
+  if (S.engine === 'gemini') {
+    if (!S.gkey) return toast('Önce Gemini anahtarını yapıştır');
+    if (playing) setPlaying(false); unlockAudio(); token++;
+    const b = $('#voiceTest'); b.textContent = 'Hazırlanıyor…';
+    try {
+      const k = 'ornek|' + S.gvoice;   // her sesin örneği bir kez üretilip saklanır
+      let blob = await DB.aget(k).catch(() => null);
+      if (!blob) { blob = await fetchWithFallback(`Merhaba! Ben ${S.gvoice}. Kitaplarını bu sesle okuyacağım.`); DB.aput(k, blob).catch(() => {}); }
+      au.src = URL.createObjectURL(blob); au.playbackRate = S.rate; await au.play();
+    }
+    catch (e) { toast(e.status === 400 || e.status === 403 ? 'Anahtar geçersiz görünüyor' : e.status === 429 ? 'Bugünkü ücretsiz Gemini hakkı bitti' : 'Ses alınamadı: ' + e.message, 4000); }
+    b.textContent = 'Sesi dene'; return;
+  }
+  if (playing) setPlaying(false); synth.cancel(); const u = new SpeechSynthesisUtterance('Merhaba! Bu ses ile okuyacağım.'); const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'tr-TR'; u.rate = S.rate; synth.speak(u); };
 function applyFont(f) { S.font = f; store.set('font', f); document.documentElement.style.setProperty('--font', f + 'px'); $('#fontIn').value = f; }
 $('#fontIn').oninput = e => applyFont(+e.target.value);
 
@@ -404,7 +612,7 @@ $('#docCopy').onclick = async () => { const d = menuDoc(); closeSheets(); try { 
 $('#docDelete').onclick = async () => {
   const d = menuDoc(); if (!confirm(`"${d.title}" silinsin mi?`)) return; closeSheets();
   if (cur === d) { setPlaying(false); cur = null; $('#player').hidden = true; document.body.style.overflow = ''; }
-  await DB.del(d.id); docs = docs.filter(x => x !== d); render();
+  await DB.del(d.id); DB.adelDoc(d.id).catch(() => {}); docs = docs.filter(x => x !== d); render();
 };
 
 /* Ekran kapanınca / sekme değişince konumu kaydet */
@@ -412,7 +620,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && cur
 
 /* ---------- Başlat ---------- */
 (async () => {
-  applyRate(S.rate, false); applyFont(S.font);
+  applyRate(S.rate, false); applyFont(S.font); syncSettings();
   try { docs = await DB.all(); } catch { docs = []; toast('Kayıt alanı açılamadı (gizli sekme olabilir)'); }
   render();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
