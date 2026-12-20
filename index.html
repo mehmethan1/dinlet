@@ -152,6 +152,51 @@
   <button class="row danger" id="docDelete">🗑 Sil</button>
 </div>
 
+<!-- Çok sayfalı tarama -->
+<div id="scan" class="scan" hidden>
+  <div class="sc-head">
+    <button class="icon-btn" id="scCancel" aria-label="Vazgeç">✕</button>
+    <b id="scCount">Sayfa çek</b>
+    <button class="sc-done" id="scDone" disabled>Bitti · Oku</button>
+  </div>
+  <div class="sc-main">
+    <div id="scCam" class="sc-cam">
+      <video id="scVideo" playsinline muted autoplay></video>
+      <div id="scFlash" class="sc-flash"></div>
+      <div id="scNoCam" class="sc-nocam" hidden>Kamera açılamadı.<br>Deklanşöre basınca telefonun kendi kamerası açılır.</div>
+    </div>
+    <div id="scGrid" class="sc-grid" hidden></div>
+  </div>
+  <div id="scStrip" class="sc-strip"></div>
+  <div class="sc-bar">
+    <button class="sc-side" id="scGallery"><span>🖼</span>Galeri</button>
+    <button class="shutter" id="scShutter" aria-label="Çek"></button>
+    <button class="sc-side" id="scToggle"><span>▦</span>Sayfalar</button>
+  </div>
+</div>
+
+<!-- Sayfa düzenleme -->
+<div id="edit" class="edit" hidden>
+  <div class="sc-head">
+    <button class="sc-txt" id="edCancel">Vazgeç</button>
+    <b id="edTitle">Sayfa</b>
+    <button class="sc-done" id="edSave">Kaydet</button>
+  </div>
+  <div class="ed-stage" id="edStage">
+    <canvas id="edCanvas"></canvas>
+    <svg id="edSvg"></svg>
+    <canvas id="edLoupe" class="ed-loupe" width="240" height="240" hidden></canvas>
+  </div>
+  <p class="ed-hint">Köşeleri sayfanın köşelerine sürükle</p>
+  <div class="ed-tools">
+    <button id="edPrev"><span>◀</span>Öne al</button>
+    <button id="edRot"><span>↻</span>Döndür</button>
+    <button id="edReset"><span>⛶</span>Tamamı</button>
+    <button id="edDel" class="danger"><span>🗑</span>Sil</button>
+    <button id="edNext"><span>▶</span>Arkaya al</button>
+  </div>
+</div>
+
 <div id="busy" class="busy" hidden>
   <div class="busy-box"><div class="spin"></div><b id="busyMsg">Hazırlanıyor…</b><div class="bar"><i id="busyBar"></i></div></div>
 </div>
@@ -160,6 +205,7 @@
 <input type="file" id="inFile" accept=".pdf,.txt,.md,application/pdf,text/plain,image/*" hidden>
 <input type="file" id="inScan" accept="image/*" capture="environment" hidden>
 <input type="file" id="inPhotos" accept="image/*" multiple hidden>
+<input type="file" id="inScanPhotos" accept="image/*" multiple hidden>
 
 <script src="app.js"></script>
 </body>

@@ -137,8 +137,8 @@ document.addEventListener('click', e => {
   const a = b.dataset.act; closeSheets();
   if (a === 'add') openSheet('#sAdd');
   else if (a === 'file') $('#inFile').click();
-  else if (a === 'scan') $('#inScan').click();
-  else if (a === 'photos') $('#inPhotos').click();
+  else if (a === 'scan') openScan(true);
+  else if (a === 'photos') { openScan(false); $('#inScanPhotos').click(); }
   else if (a === 'paste') { $('#pasteTitle').value = ''; $('#pasteText').value = ''; openSheet('#sPaste'); }
   else if (a === 'link') { $('#linkUrl').value = ''; openSheet('#sLink'); }
   else if (a === 'dictate') { $('#dictText').value = ''; openSheet('#sDictate'); }
@@ -278,7 +278,229 @@ $('#inFile').onchange = async e => {
   else if (f.type.startsWith('image/')) handleImages([f], 'file');
   else addDoc(baseName(f.name), [await f.text()], 'text');
 };
-$('#inScan').onchange = e => { const f = [...e.target.files]; e.target.value = ''; handleImages(f); };
+$('#inScan').onchange = e => { const f = [...e.target.files]; e.target.value = ''; $('#scan').hidden ? handleImages(f) : scAddFiles(f); };
+$('#inScanPhotos').onchange = e => { const f = [...e.target.files]; e.target.value = ''; scAddFiles(f); };
+
+/* ---------- Çok sayfalı tarama: art arda çek, düzenle, sonra hepsini oku ---------- */
+const SC = { pages: [], stream: null, camOn: false };
+const FULLQ = () => [[0, 0], [1, 0], [1, 1], [0, 1]];
+
+function openScan(withCam) {
+  SC.pages = []; $('#scan').hidden = false; scRender();
+  withCam ? startCam() : showGrid();
+}
+function closeScan() { stopCam(); $('#scan').hidden = true; $('#edit').hidden = true; SC.pages = []; }
+async function startCam() {
+  SC.camOn = true; scMode();
+  if (SC.stream && SC.stream.getVideoTracks().some(t => t.readyState === 'live')) return;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('yok');
+    SC.stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    if ($('#scan').hidden || !SC.camOn) return stopCam();
+    const v = $('#scVideo'); v.srcObject = SC.stream; await v.play().catch(() => {});
+    $('#scNoCam').hidden = true;
+  } catch (e) { SC.stream = null; $('#scNoCam').hidden = false; }
+}
+function stopCam() { if (SC.stream) SC.stream.getTracks().forEach(t => t.stop()); SC.stream = null; $('#scVideo').srcObject = null; }
+function showGrid() { SC.camOn = false; stopCam(); scMode(); }
+function scMode() {
+  $('#scCam').hidden = !SC.camOn; $('#scGrid').hidden = SC.camOn; $('#scStrip').hidden = !SC.camOn;
+  $('#scShutter').classList.toggle('cam', !SC.camOn);
+  $('#scToggle').innerHTML = SC.camOn ? '<span>▦</span>Sayfalar' : '<span>📷</span>Kamera';
+}
+function scRender(added) {
+  const n = SC.pages.length;
+  $('#scCount').textContent = n ? n + ' sayfa' : 'Sayfa çek';
+  $('#scDone').disabled = !n;
+  const th = (p, i) => `<button class="sc-th${added && i === n - 1 ? ' new' : ''}" data-i="${i}"><img src="${p.thumb}" alt=""><i>${i + 1}</i></button>`;
+  $('#scStrip').innerHTML = SC.pages.map(th).join('');
+  $('#scGrid').innerHTML = n ? SC.pages.map(th).join('')
+    : '<div class="empty">Henüz sayfa yok.<br>Ortadaki düğmeyle kamerayı aç ya da galeriden seç.</div>';
+  if (added) $('#scStrip').scrollLeft = 1e6;
+}
+async function scAddCanvas(c) {
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .9));
+  SC.pages.push({ blob, rot: 0, quad: null, thumb: thumbOf(c) });
+  scRender(true);
+}
+async function scAddFiles(files) {
+  if ($('#scan').hidden) $('#scan').hidden = false;
+  for (const f of files) { try { await scAddCanvas(await fileToCanvas(f, 2400)); } catch { toast('Bir fotoğraf açılamadı'); } }
+}
+function snap() {
+  if (!SC.camOn) return startCam();
+  if (!SC.stream) return $('#inScan').click();          // canlı kamera yoksa telefonun kamerası
+  const v = $('#scVideo'); if (!v.videoWidth) return;
+  const k = Math.min(1, 2400 / Math.max(v.videoWidth, v.videoHeight));
+  const c = document.createElement('canvas'); c.width = v.videoWidth * k | 0; c.height = v.videoHeight * k | 0;
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  const fl = $('#scFlash'); fl.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
+  if (navigator.vibrate) navigator.vibrate(30);
+  scAddCanvas(c);
+}
+$('#scShutter').onclick = snap;
+$('#scGallery').onclick = () => $('#inScanPhotos').click();
+$('#scToggle').onclick = () => SC.camOn ? showGrid() : startCam();
+$('#scCancel').onclick = () => {
+  if (SC.pages.length && !confirm(`Çekilen ${SC.pages.length} sayfa silinsin mi?`)) return;
+  closeScan();
+};
+$('#scStrip').onclick = $('#scGrid').onclick = e => { const b = e.target.closest('[data-i]'); if (b) openEdit(+b.dataset.i); };
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !$('#scan').hidden && SC.camOn && !(SC.stream && SC.stream.getVideoTracks().some(t => t.readyState === 'live'))) startCam();
+});
+
+/* Görüntü işlemleri */
+function rotCanvas(s, r) {
+  if (!r) return s;
+  const c = document.createElement('canvas'), sw = r % 2;
+  c.width = sw ? s.height : s.width; c.height = sw ? s.width : s.height;
+  const x = c.getContext('2d'); x.translate(c.width / 2, c.height / 2); x.rotate(r * Math.PI / 2); x.drawImage(s, -s.width / 2, -s.height / 2);
+  return c;
+}
+function warp(R, q, max) {             // dörtgeni dikdörtgene düzelt (eğik çekilmiş sayfa)
+  const P = q.map(([x, y]) => [x * R.width, y * R.height]);
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let W = Math.max(d(P[0], P[1]), d(P[3], P[2])), H = Math.max(d(P[0], P[3]), d(P[1], P[2]));
+  const k = Math.min(1, max / Math.max(W, H)); W = Math.max(8, W * k | 0); H = Math.max(8, H * k | 0);
+  const out = document.createElement('canvas'); out.width = W; out.height = H; const ox = out.getContext('2d');
+  const e = 2;
+  if (Math.abs(P[0][1] - P[1][1]) < e && Math.abs(P[3][1] - P[2][1]) < e && Math.abs(P[0][0] - P[3][0]) < e && Math.abs(P[1][0] - P[2][0]) < e
+      && P[1][0] > P[0][0] && P[3][1] > P[0][1]) {
+    ox.drawImage(R, P[0][0], P[0][1], P[1][0] - P[0][0], P[3][1] - P[0][1], 0, 0, W, H); return out;
+  }
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = P;
+  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
+  let g = 0, h = 0;
+  if (Math.abs(dx3) > 1e-9 || Math.abs(dy3) > 1e-9) { const den = dx1 * dy2 - dx2 * dy1; g = (dx3 * dy2 - dx2 * dy3) / den; h = (dx1 * dy3 - dx3 * dy1) / den; }
+  const a = x1 - x0 + g * x1, b = x3 - x0 + h * x3, c = x0, dd = y1 - y0 + g * y1, ee = y3 - y0 + h * y3, f = y0;
+  const SW = R.width, SH = R.height, sd = R.getContext('2d').getImageData(0, 0, SW, SH).data;
+  const od = ox.createImageData(W, H), o = od.data;
+  let p = 0;
+  for (let j = 0; j < H; j++) {
+    const v = (j + .5) / H;
+    for (let i = 0; i < W; i++, p += 4) {
+      const u = (i + .5) / W, den = g * u + h * v + 1;
+      let sx = (a * u + b * v + c) / den - .5, sy = (dd * u + ee * v + f) / den - .5;
+      sx = sx < 0 ? 0 : sx > SW - 1.001 ? SW - 1.001 : sx; sy = sy < 0 ? 0 : sy > SH - 1.001 ? SH - 1.001 : sy;
+      const ix = sx | 0, iy = sy | 0, fx = sx - ix, fy = sy - iy, q0 = (iy * SW + ix) * 4, q1 = q0 + SW * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        const t = sd[q0 + ch] + (sd[q0 + 4 + ch] - sd[q0 + ch]) * fx, bt = sd[q1 + ch] + (sd[q1 + 4 + ch] - sd[q1 + ch]) * fx;
+        o[p + ch] = t + (bt - t) * fy;
+      }
+      o[p + 3] = 255;
+    }
+  }
+  ox.putImageData(od, 0, 0); return out;
+}
+async function pageCanvas(p, max = 2400) {
+  const R = rotCanvas(await fileToCanvas(p.blob, max), p.rot);
+  return p.quad ? warp(R, p.quad, max) : R;
+}
+
+/* Düzenleyici: kırp (4 köşe + kenarlar), döndür, sırala, sil */
+let ED = null;
+async function openEdit(i) {
+  const p = SC.pages[i]; if (!p) return;
+  ED = { i, src: await fileToCanvas(p.blob, 1600), rot: p.rot, quad: (p.quad || FULLQ()).map(q => q.slice()), R: null, box: null };
+  $('#edit').hidden = false; edLayout();
+}
+function edTitle() {
+  $('#edTitle').textContent = `Sayfa ${ED.i + 1}/${SC.pages.length}`;
+  $('#edPrev').disabled = ED.i === 0; $('#edNext').disabled = ED.i === SC.pages.length - 1;
+}
+function edLayout() {
+  if (!ED) return;
+  edTitle();
+  const R = ED.R || (ED.R = rotCanvas(ED.src, ED.rot));
+  const st = $('#edStage').getBoundingClientRect(), pad = 26;
+  const k = Math.min((st.width - pad * 2) / R.width, (st.height - pad * 2) / R.height);
+  const w = R.width * k, h = R.height * k, l = (st.width - w) / 2, t = (st.height - h) / 2;
+  ED.box = { l, t, w, h };
+  const cv = $('#edCanvas'), dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = w * dpr | 0; cv.height = h * dpr | 0; Object.assign(cv.style, { left: l + 'px', top: t + 'px', width: w + 'px', height: h + 'px' });
+  cv.getContext('2d').drawImage(R, 0, 0, cv.width, cv.height);
+  const sv = $('#edSvg'); Object.assign(sv.style, { left: l + 'px', top: t + 'px', width: w + 'px', height: h + 'px' });
+  sv.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  edDraw();
+}
+function edDraw() {
+  const { w, h } = ED.box, P = ED.quad.map(([x, y]) => [x * w, y * h]);
+  const poly = P.map(p => p.join(',')).join(' ');
+  const mids = [0, 1, 2, 3].map(k => { const a = P[k], b = P[(k + 1) % 4]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; });
+  const hit = (x, y, k, r) => `<circle cx="${x}" cy="${y}" r="26" fill="transparent" data-h="${k}"/><circle cx="${x}" cy="${y}" r="${r}" fill="#fff" stroke="#4b5cff" stroke-width="3" pointer-events="none"/>`;
+  $('#edSvg').innerHTML =
+    `<path d="M0 0H${w}V${h}H0Z M${P.map(p => p.join(' ')).join(' L')}Z" fill="#000" fill-opacity=".5" fill-rule="evenodd" pointer-events="none"/>
+     <polygon points="${poly}" fill="none" stroke="#7f8bff" stroke-width="2.5" pointer-events="none"/>
+     ${mids.map((m, k) => hit(m[0], m[1], k + 4, 6)).join('')}${P.map((p, k) => hit(p[0], p[1], k, 11)).join('')}`;
+}
+(() => {
+  const sv = $('#edSvg'), lp = $('#edLoupe');
+  let drag = null;
+  const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
+  sv.addEventListener('pointerdown', e => {
+    const hEl = e.target.closest('[data-h]'); if (!hEl || !ED) return;
+    e.preventDefault(); sv.setPointerCapture(e.pointerId);
+    drag = { h: +hEl.dataset.h, x: e.clientX, y: e.clientY, q: ED.quad.map(q => q.slice()) };
+  });
+  sv.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const { w, h } = ED.box, dx = (e.clientX - drag.x) / w, dy = (e.clientY - drag.y) / h, q = drag.q.map(p => p.slice());
+    if (drag.h < 4) { q[drag.h] = [clamp(q[drag.h][0] + dx), clamp(q[drag.h][1] + dy)]; }
+    else {
+      const k = drag.h - 4, a = k, b = (k + 1) % 4;      // 0 üst, 1 sağ, 2 alt, 3 sol kenar
+      for (const n of [a, b]) q[n] = k % 2 ? [clamp(q[n][0] + dx), q[n][1]] : [q[n][0], clamp(q[n][1] + dy)];
+    }
+    ED.quad = q; edDraw();
+    // büyüteç: parmağın altını göster
+    const sr = sv.getBoundingClientRect(), stg = $('#edStage').getBoundingClientRect(), cv = $('#edCanvas');
+    const px = e.clientX - sr.left, py = e.clientY - sr.top, s = cv.width / w, Z = 2.5, L = 240, side = 120 / Z;   // 120 css px'lik büyüteç
+    const x = lp.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, L, L);
+    x.drawImage(cv, (px - side / 2) * s, (py - side / 2) * s, side * s, side * s, 0, 0, L, L);
+    x.strokeStyle = '#4b5cff'; x.lineWidth = 3; x.beginPath(); x.moveTo(L / 2 - 14, L / 2); x.lineTo(L / 2 + 14, L / 2); x.moveTo(L / 2, L / 2 - 14); x.lineTo(L / 2, L / 2 + 14); x.stroke();
+    let lx = e.clientX - stg.left - 60, ly = e.clientY - stg.top - 170;
+    if (ly < 4) ly = e.clientY - stg.top + 50;
+    lp.style.left = Math.max(4, Math.min(stg.width - 124, lx)) + 'px'; lp.style.top = ly + 'px'; lp.style.position = 'absolute'; lp.hidden = false;
+  });
+  const end = () => { drag = null; lp.hidden = true; };
+  sv.addEventListener('pointerup', end); sv.addEventListener('pointercancel', end);
+})();
+addEventListener('resize', () => { if (ED && !$('#edit').hidden) edLayout(); });
+$('#edRot').onclick = () => { ED.rot = (ED.rot + 1) % 4; const q = ED.quad; ED.quad = [q[3], q[0], q[1], q[2]].map(([x, y]) => [1 - y, x]); ED.R = null; edLayout(); };
+$('#edReset').onclick = () => { ED.quad = FULLQ(); edDraw(); };
+$('#edCancel').onclick = () => { ED = null; $('#edit').hidden = true; };
+function edMove(dir) {
+  const j = ED.i + dir; if (j < 0 || j >= SC.pages.length) return;
+  [SC.pages[ED.i], SC.pages[j]] = [SC.pages[j], SC.pages[ED.i]]; ED.i = j; edTitle(); scRender();
+}
+$('#edPrev').onclick = () => edMove(-1);
+$('#edNext').onclick = () => edMove(1);
+$('#edDel').onclick = () => { SC.pages.splice(ED.i, 1); ED = null; $('#edit').hidden = true; scRender(); toast('Sayfa silindi'); };
+$('#edSave').onclick = async () => {
+  const p = SC.pages[ED.i], full = ED.quad.every((q, k) => Math.abs(q[0] - FULLQ()[k][0]) < .003 && Math.abs(q[1] - FULLQ()[k][1]) < .003);
+  p.rot = ED.rot; p.quad = full ? null : ED.quad;
+  const R = ED.R; ED = null; $('#edit').hidden = true;
+  p.thumb = thumbOf(p.quad ? warp(R, p.quad, 500) : R); scRender();
+};
+
+/* Bitti: hepsini sırayla oku */
+$('#scDone').onclick = async () => {
+  const pages = SC.pages.slice(); if (!pages.length) return;
+  closeScan();
+  try {
+    busy('Yazı tanıma hazırlanıyor (ilk seferde biraz sürer)…', 0);
+    const w = await getOCR(), out = []; let thumb = '';
+    for (let i = 0; i < pages.length; i++) {
+      busy(`Sayfa ${i + 1}/${pages.length} hazırlanıyor…`, i / pages.length);
+      const c = await pageCanvas(pages[i]); if (!i) thumb = thumbOf(c);
+      ocrProg = p => busy(`Sayfa ${i + 1}/${pages.length} okunuyor…`, (i + p) / pages.length);
+      const { data } = await w.recognize(c);
+      out.push(cleanOCR(data.text));
+    }
+    busy(); addDoc('Tarama ' + new Date().toLocaleDateString('tr-TR'), out, 'scan', thumb);
+  } catch (e) { busy(); toast('Tarama başarısız: ' + e.message); }
+};
 $('#inPhotos').onchange = e => { const f = [...e.target.files]; e.target.value = ''; handleImages(f); };
 
 /* ---------- Seslendirme ---------- */
