@@ -305,13 +305,17 @@ function prepForOCR(c) {
 
 /* Gemini ile yazı tanıma (Türkçede çok daha doğru); kelimelerin yeri Tesseract'tan eşlenir */
 // Hızlı model önce (düşünme kapalı ≈ 2 sn); hata/hak biterse sıradakine geçilir
-const GOCR = [['gemini-flash-lite-latest', { thinkingConfig: { thinkingLevel: 'minimal' } }], ['gemini-flash-lite-latest', {}], ['gemini-2.5-flash-lite', {}], ['gemini-3.1-flash-lite', {}]];
+// (zor test sayfasında hepsi 128/128 kelime doğru; Flash/Pro modelleri çok yavaş: 20-120 sn)
+const MINI = { thinkingConfig: { thinkingLevel: 'minimal' } };
+const GOCR = [['gemini-flash-lite-latest', MINI], ['gemini-3.5-flash-lite', MINI], ['gemini-3.1-flash-lite', MINI], ['gemini-2.5-flash-lite', {}], ['gemini-flash-lite-latest', {}]];
 const OCR_PROMPT = 'Bu bir kitap ya da belge sayfasının fotoğrafı. Sayfadaki ana metni kelimesi kelimesine, hiçbir kelimeyi atlamadan, eklemeden ve değiştirmeden yaz. Satır sonundaki heceleme tirelerini kaldırıp kelimeyi birleştir. Satır sonlarını birleştir, paragrafları boş satırla ayır. Sayfa numarasını, üst ve alt bilgiyi yazma. Açıklama ya da biçimlendirme ekleme, sadece metni yaz.';
 async function gemOCR(c) {
   const k = Math.min(1, 2000 / Math.max(c.width, c.height)), t = document.createElement('canvas');
   t.width = c.width * k | 0; t.height = c.height * k | 0; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
   const data = t.toDataURL('image/jpeg', .88).split(',')[1];
   let last;
+  for (let round = 0; round < 2; round++) {            // hepsi yoğunsa biraz bekleyip bir tur daha dene
+  if (round) await new Promise(r => setTimeout(r, 2500));
   for (const [m, extra] of GOCR) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gkey },
@@ -323,12 +327,13 @@ async function gemOCR(c) {
     return txt.replace(/\r/g, '').replace(/[*_#`]+/g, '').replace(/(\p{L})-\n(\p{Ll})/gu, '$1$2')
       .replace(/([^\n])\n(?!\n)/g, '$1 ').replace(/\n{2,}/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
   }
+  }
   throw last || new Error('Gemini yanıt vermedi');
 }
 function alignGem(gt, L) {      // Gemini kelimelerini Tesseract kutularına eşle (düzenleme mesafesiyle hizalama)
   const norm = x => x.toLocaleLowerCase('tr').replace(/[^\p{L}\p{N}]/gu, '');
   const T = [];
-  for (const w of L ? L.words : []) { const z = T[T.length - 1]; if (z && w[0] === z.b) { z.b = w[1]; z.bx.push(w.slice(2)); } else T.push({ a: w[0], b: w[1], bx: [w.slice(2)] }); }
+  for (const w of L ? L.words : []) { const z = T[T.length - 1]; if (z && (w[0] === z.b || (w[0] === z.a && w[1] === z.b))) { z.b = w[1]; z.bx.push(w.slice(2)); } else T.push({ a: w[0], b: w[1], bx: [w.slice(2)] }); }
   T.forEach(t => t.n = norm(L.text.slice(t.a, t.b)));
   const G = []; gt.replace(/\S+/g, (m, o) => { G.push({ a: o, b: o + m.length, n: norm(m) }); return m; });
   const n = G.length, m = T.length; if (!n || !m) return { text: gt, words: [] };
@@ -353,26 +358,37 @@ function alignGem(gt, L) {      // Gemini kelimelerini Tesseract kutularına eş
   return { text: gt, words: words.reverse() };
 }
 
+// Bir sayfayı oku: Gemini (varsa) metni verir, Tesseract kelimelerin sayfadaki yerini
+async function ocrPage(w, c, useGem, i, n) {
+  const gp = useGem ? gemOCR(c).catch(e => ({ err: e })) : null;   // Gemini aynı anda çalışsın
+  const pc = prepForOCR(c);
+  ocrProg = p => busy(`Sayfa ${i + 1}/${n} okunuyor…`, (i + p) / n);
+  const { data } = await w.recognize(pc);
+  let L = layoutText(data), src = 'tess', err = null;
+  if (gp) {
+    busy(`Sayfa ${i + 1}/${n}: Gemini okuyor…`, (i + 1) / n);
+    const g = await gp;
+    if (typeof g === 'string' && g && (!L || g.split(/\s+/).length >= L.words.length * .5)) { L = alignGem(g, L); src = 'gem'; }
+    else err = (g && g.err) || new Error('Gemini metni eksik döndürdü');
+  }
+  return { text: L ? L.text : cleanOCR(data.text), lay: { w: pc.width, h: pc.height, words: L ? L.words : [], src }, err };
+}
 async function ocrToDoc(n, getCanvas, title) {
   try {
     busy('Yazı tanıma hazırlanıyor (ilk seferde biraz sürer)…', 0);
-    const w = await getOCR(), pages = [], lay = [], imgs = []; let thumb = '', useGem = !!S.gkey, gemErr = null;
+    const w = await getOCR(), pages = [], lay = [], imgs = []; let thumb = '', gemErr = null;
     for (let i = 0; i < n; i++) {
       busy(`Sayfa ${i + 1}/${n} hazırlanıyor…`, i / n);
       const c = await getCanvas(i); if (!i) thumb = thumbOf(c);
-      const gp = useGem ? gemOCR(c).catch(e => { gemErr = e; return null; }) : null;   // Gemini aynı anda çalışsın
-      const pc = prepForOCR(c);
-      ocrProg = p => busy(`Sayfa ${i + 1}/${n} okunuyor…`, (i + p) / n);
-      const { data } = await w.recognize(pc);
-      let L = layoutText(data);
-      if (gp) { busy(`Sayfa ${i + 1}/${n}: Gemini okuyor…`, (i + 1) / n); const gt = await gp; if (gt) L = alignGem(gt, L); else useGem = false; }
-      pages.push(L ? L.text : cleanOCR(data.text));
-      lay.push({ w: pc.width, h: pc.height, words: L ? L.words : [] });
+      const r = await ocrPage(w, c, !!S.gkey, i, n); if (r.err) gemErr = r.err;
+      pages.push(r.text); lay.push(r.lay);
       const k = Math.min(1, 1800 / Math.max(c.width, c.height)), sc = document.createElement('canvas');   // saklanacak resim (küçültülmüş)
       sc.width = c.width * k | 0; sc.height = c.height * k | 0; sc.getContext('2d').drawImage(c, 0, 0, sc.width, sc.height);
       imgs.push(await new Promise(ok => sc.toBlob(ok, 'image/jpeg', .82)));
     }
-    busy(); if (gemErr) toast('Gemini ile okunamadı, telefonun yazı tanıması kullanıldı: ' + gemErr.message, 4500);
+    busy();
+    if (gemErr) toast('Bazı sayfalar Gemini ile okunamadı, telefonun yazı tanıması kullanıldı. Sonra ⋯ → "Yeniden oku" ile tekrar deneyebilirsin. (' + gemErr.message + ')', 6000);
+    else if (!S.gkey && !store.get('gkeyTip')) { store.set('gkeyTip', 1); toast('Daha doğru yazı tanıma için Ayarlar → Gemini sesi bölümüne anahtarını ekleyebilirsin', 5000); }
     addDoc(title || 'Tarama ' + new Date().toLocaleDateString('tr-TR'), pages, 'scan', thumb, lay, imgs);
   } catch (e) { busy(); toast('Tarama başarısız: ' + e.message); }
 }
@@ -1114,6 +1130,7 @@ let curEl = null;
 const TV = { userT: 0 };      // metin görünümünde elle kaydırma zamanı
 ['touchstart', 'touchmove', 'wheel'].forEach(ev => $('#pText').addEventListener(ev, () => TV.userT = Date.now(), { passive: true }));
 function setIdx(i, center) {
+  statSentence(i);
   idx = i;
   if (curEl) { curEl.classList.remove('cur'); curEl.textContent = curEl.textContent; }
   curEl = $(`#pText .s[data-i="${i}"]`);
@@ -1201,7 +1218,68 @@ $('#fontIn').oninput = e => applyFont(+e.target.value);
 
 /* Belge menüsü */
 let menuId = null;
-function docMenu(id) { menuId = id; const d = docs.find(x => x.id === id); $('#docTitle').textContent = d.title; openSheet('#sDoc'); }
+function docMenu(id) {
+  menuId = id; const d = docs.find(x => x.id === id); $('#docTitle').textContent = d.title;
+  $('#docReocr').hidden = !d.lay;
+  let info = '';
+  if (d.lay) { const g = d.lay.filter(L => L.src === 'gem').length, e = d.lay.filter(L => L.src === 'edit').length, o = d.lay.filter(L => !L.src).length;
+    info = 'Yazı tanıma: ' + [g && `${g} sayfa Gemini`, d.lay.length - g - e - o && `${d.lay.length - g - e - o} sayfa telefon`, e && `${e} sayfa elle düzeltildi`, o && `${o} sayfa eski yöntem`].filter(Boolean).join(', '); }
+  $('#docInfo').textContent = info; $('#docInfo').hidden = !info;
+  openSheet('#sDoc');
+}
+/* Metin değişince (düzeltme / yeniden okuma): cümleleri yeniden kur, eski sesleri at */
+async function setDocText(d, pages, lay) {
+  const isCur = cur === d, keepP = isCur && sents[idx] ? sents[idx].p : 0;
+  if (isCur) setPlaying(false);
+  d.pages = pages; if (lay) d.lay = lay;
+  for (const m of [urls, inflight, blobs, timings]) for (const k of [...m.keys()]) if (k.startsWith(d.id + '|')) { if (m === urls) URL.revokeObjectURL(m.get(k)); m.delete(k); }
+  d.ac = []; DB.adelDoc(d.id).catch(() => {});
+  const ss = buildSentences(d); d.total = ss.length;
+  if (isCur) {
+    sents = ss; idx = Math.max(0, ss.findIndex(x => x.p >= keepP)); d.pos = idx;
+    renderText(); pvClear(); pvMode(); $('#pSeek').max = Math.max(0, ss.length - 1); setIdx(idx, true);
+  } else d.pos = Math.min(d.pos || 0, Math.max(0, ss.length - 1));
+  await DB.put(d); render();
+}
+$('#docReocr').onclick = async () => {
+  const d = menuDoc(); closeSheets(); if (!d || !d.lay) return;
+  if (!S.gkey && !confirm('Gemini anahtarı yok; sayfalar telefonun yazı tanımasıyla (iyileştirilmiş) yeniden okunacak. Devam edilsin mi?')) return;
+  try {
+    busy('Yazı tanıma hazırlanıyor…', 0);
+    const w = await getOCR(), n = d.pages.length, pages = [], lay = []; let err = null, miss = 0;
+    for (let p = 0; p < n; p++) {
+      const blob = await DB.iget(d.id + '|' + p).catch(() => null);
+      if (!blob) { pages.push(d.pages[p]); lay.push(d.lay[p]); miss++; continue; }
+      const r = await ocrPage(w, await fileToCanvas(blob, 3000), !!S.gkey, p, n); if (r.err) err = r.err;
+      pages.push(r.text); lay.push(r.lay);
+    }
+    await setDocText(d, pages, lay); busy();
+    toast(err ? 'Bazı sayfalar Gemini ile okunamadı: ' + err.message : miss ? `Yeniden okundu (${miss} sayfanın fotoğrafı yoktu)` : 'Yeniden okundu ✓', 4500);
+  } catch (e) { busy(); toast('Yeniden okunamadı: ' + e.message); }
+};
+/* Elle düzeltme: sayfa sayfa metin; kitap sayfasındaki kutular yeni metne yeniden eşlenir */
+const FX = { d: null, p: 0, pages: [] };
+function fixShow() {
+  $('#fixPg').textContent = FX.pages.length > 1 ? `Sayfa ${FX.p + 1}/${FX.pages.length}` : '';
+  $('#fixPrev').disabled = FX.p === 0; $('#fixNext').disabled = FX.p >= FX.pages.length - 1;
+  $('#fixNav').hidden = FX.pages.length < 2; $('#fixText').value = FX.pages[FX.p];
+}
+$('#docFix').onclick = () => {
+  const d = menuDoc(); if (!d) return;
+  FX.d = d; FX.pages = d.pages.slice(); FX.p = cur === d && sents[idx] ? sents[idx].p : 0;
+  openSheet('#sFix'); fixShow();
+  if (cur === d && sents[idx] && sents[idx].o != null) { const ta = $('#fixText'), s0 = sents[idx]; ta.focus(); ta.setSelectionRange(s0.o, s0.o + s0.t.length); }
+};
+const fixKeep = () => { FX.pages[FX.p] = $('#fixText').value; };
+$('#fixPrev').onclick = () => { fixKeep(); FX.p--; fixShow(); };
+$('#fixNext').onclick = () => { fixKeep(); FX.p++; fixShow(); };
+$('#fixSave').onclick = async () => {
+  fixKeep(); const d = FX.d; closeSheets();
+  const pages = FX.pages.map(t => t.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ *\n+ */g, '\n').trim());
+  if (pages.every((t, i) => t === d.pages[i])) return;
+  const lay = d.lay ? d.lay.map((L, i) => pages[i] === d.pages[i] ? L : { ...L, words: alignGem(pages[i], { text: d.pages[i], words: L.words }).words, src: 'edit' }) : null;
+  await setDocText(d, pages, lay); toast('Metin düzeltildi ✓');
+};
 const menuDoc = () => docs.find(x => x.id === menuId);
 $('#docRename').onclick = async () => { const d = menuDoc(); const n = prompt('Yeni ad', d.title); closeSheets(); if (n && n.trim()) { d.title = n.trim(); await DB.put(d); if (cur === d) $('#pTitle').textContent = d.title; render(); } };
 $('#docRestart').onclick = async () => { const d = menuDoc(); closeSheets(); d.pos = 0; await DB.put(d); if (cur === d) jump(0); render(); };
@@ -1277,6 +1355,120 @@ $('#inImport').onchange = e => { const f = e.target.files[0]; e.target.value = '
 
 /* Ekran kapanınca / sekme değişince konumu kaydet */
 document.addEventListener('visibilitychange', () => { if (document.hidden && cur) { cur.pos = idx; DB.put(cur); } });
+
+/* ---------- Dinleme istatistikleri: gün gün dinlenen süre, kelime ve kitap (sadece bu cihazda) ---------- */
+const STA = { last: 0, idx: -1, r: 'w', off: 0, sel: -1 };
+const dKey = t => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+const statsAll = () => store.get('stats', {});
+const wordsIn = t => (t.match(/[\p{L}\p{N}]+/gu) || []).length;
+function statAdd(sec, words) {
+  if (!cur || (!sec && !words)) return;
+  const all = statsAll(), k = dKey(new Date()), d = all[k] || (all[k] = { s: 0, w: 0, d: {} });
+  d.s = Math.round((d.s + sec) * 10) / 10; d.w += words; if (sec) d.d[cur.id] = Math.round(((d.d[cur.id] || 0) + sec) * 10) / 10;
+  store.set('stats', all);
+  const T = store.get('statT', {}); if (T[cur.id] !== cur.title) { T[cur.id] = cur.title; store.set('statT', T); }
+  if (!$('#vStats').hidden && sec && Math.random() < .2) renderStats();
+}
+function audible() {                   // gerçekten ses çıkıyor mu (hazırlanırken / duraklatılmışken sayma)
+  if (!playing || $('#pPlay').classList.contains('wait')) return false;
+  return S.engine === 'gemini' && S.gkey ? !au.paused : true;
+}
+setInterval(() => {
+  const now = Date.now(), on = audible();
+  if (on && STA.last) statAdd(Math.min(120, (now - STA.last) / 1000), 0);
+  STA.last = on ? now : 0;
+}, 1000);
+function statSentence(i) {             // bir cümle bitip sıradakine geçilince kelimeleri say
+  if (playing && cur && i === STA.idx + 1 && sents[STA.idx]) statAdd(0, wordsIn(sents[STA.idx].t));
+  STA.idx = i;
+}
+
+const fmtDur = s => { s = Math.round(s); if (s < 60) return s ? s + ' sn' : '0 dk'; const m = Math.round(s / 60); return m < 60 ? m + ' dk' : `${m / 60 | 0} sa ${m % 60 ? (m % 60) + ' dk' : ''}`.trim(); };
+const fmtN = n => n.toLocaleString('tr-TR');
+const GUN = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'], AY = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
+const AYTAM = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const addDays = (t, n) => { const x = new Date(t); x.setDate(x.getDate() + n); return x; };
+const monday = t => { const x = new Date(t.getFullYear(), t.getMonth(), t.getDate()); return addDays(x, -((x.getDay() + 6) % 7)); };
+function sumDays(all, a, n) {          // a gününden başlayarak n gün
+  const r = { s: 0, w: 0, d: {}, days: 0 };
+  for (let i = 0; i < n; i++) { const e = all[dKey(addDays(a, i))]; if (!e) continue; r.s += e.s; r.w += e.w; if (e.s >= 60) r.days++; for (const k in e.d) r.d[k] = (r.d[k] || 0) + e.d[k]; }
+  return r;
+}
+function period(r, off) {              // seçili dönem: başlangıç, gün sayısı, sütunlar
+  const now = new Date();
+  if (r === 'w') {
+    const a = addDays(monday(now), off * 7), e = addDays(a, 6);
+    return { a, n: 7, prev: addDays(a, -7), pn: 7, label: off === 0 ? 'Bu hafta' : off === -1 ? 'Geçen hafta' : `${a.getDate()} ${AY[a.getMonth()]} – ${e.getDate()} ${AY[e.getMonth()]}`,
+      cols: GUN.map((g, i) => ({ a: addDays(a, i), n: 1, x: g, tip: `${g} ${addDays(a, i).getDate()} ${AY[addDays(a, i).getMonth()]}` })), unit: 'gün' };
+  }
+  if (r === 'm') {
+    const a = new Date(now.getFullYear(), now.getMonth() + off, 1), n = new Date(a.getFullYear(), a.getMonth() + 1, 0).getDate();
+    const pa = new Date(a.getFullYear(), a.getMonth() - 1, 1);
+    return { a, n, prev: pa, pn: new Date(pa.getFullYear(), pa.getMonth() + 1, 0).getDate(), label: `${AYTAM[a.getMonth()]} ${a.getFullYear()}`,
+      cols: Array.from({ length: n }, (_, i) => ({ a: addDays(a, i), n: 1, x: (i === 0 || (i + 1) % 5 === 0) ? String(i + 1) : '', tip: `${i + 1} ${AYTAM[a.getMonth()]}` })), unit: 'gün' };
+  }
+  const y = now.getFullYear() + off, a = new Date(y, 0, 1);
+  const days = (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)) ? 366 : 365;
+  return { a, n: days, prev: new Date(y - 1, 0, 1), pn: days === 366 ? 365 : 365, label: String(y),
+    cols: AY.map((m, i) => ({ a: new Date(y, i, 1), n: new Date(y, i + 1, 0).getDate(), x: m, tip: `${AYTAM[i]} ${y}` })), unit: 'ay' };
+}
+function streak(all) {
+  let t = new Date(), n = 0;
+  if (!(all[dKey(t)] && all[dKey(t)].s >= 60)) t = addDays(t, -1);
+  while (all[dKey(t)] && all[dKey(t)].s >= 60) { n++; t = addDays(t, -1); }
+  return n;
+}
+function niceStep(max) { for (const s of [1, 2, 5, 10, 15, 20, 30, 60, 90, 120, 180, 240, 300, 600]) if (max / s <= 4) return s; return Math.ceil(max / 4 / 60) * 60; }
+function renderStats() {
+  const all = statsAll(), now = new Date(), T = store.get('statT', {});
+  const titleOf = id => (docs.find(d => d.id === id) || {}).title || T[id] || 'Silinmiş kitap';
+  $('#stToday').textContent = fmtDur((all[dKey(now)] || { s: 0 }).s);
+  $('#stWeek').textContent = fmtDur(sumDays(all, monday(now), 7).s);
+  $('#stMonth').textContent = fmtDur(sumDays(all, new Date(now.getFullYear(), now.getMonth(), 1), 31).s);
+  const sk = streak(all); $('#stStreak').textContent = sk ? sk + ' gün' : '—';
+  $$('#stSeg button').forEach(b => b.classList.toggle('on', b.dataset.r === STA.r));
+  const P = period(STA.r, STA.off); $('#stRange').textContent = P.label; $('#stNext').disabled = STA.off >= 0;
+  const tot = sumDays(all, P.a, P.n), prev = sumDays(all, P.prev, P.pn);
+  // geçen gün sayısı (içinde bulunulan dönemde bugüne kadar)
+  const elapsed = Math.max(1, Math.min(P.n, Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - P.a) / 864e5) + 1));
+  const cols = P.cols.map(c => { const r = sumDays(all, c.a, c.n); return { ...c, s: r.s, w: r.w }; });
+  const best = cols.reduce((b, c) => c.s > b.s ? c : b, { s: 0 });
+  const pname = { w: 'geçen haftaya', m: 'geçen aya', y: 'geçen yıla' }[STA.r];
+  // karşılaştırma günlük ortalamayla (dönem henüz bitmediyse toplam yanıltır)
+  let cmp = ''; if (prev.s >= 60 && tot.s > 0) { const d = Math.round((tot.s / elapsed - prev.s / P.pn) / (prev.s / P.pn) * 100); cmp = ` · ${pname} göre <b>${d >= 0 ? '+' : ''}${d}%</b>`; }
+  $('#stSum').innerHTML = tot.s < 1 ? 'Bu dönemde dinleme yok.' :
+    `Toplam <b>${fmtDur(tot.s)}</b> · günde ort. <b>${fmtDur(tot.s / elapsed)}</b>${cmp}<br>` +
+    `<b>${fmtN(tot.w)}</b> kelime · <b>${tot.days}</b> gün dinledin` + (best.s ? ` · en çok: <b>${best.tip}</b> (${fmtDur(best.s)})` : '');
+  // sütun grafiği (dakika)
+  const mins = cols.map(c => c.s / 60), max = Math.max(...mins), step = niceStep(Math.max(max, 1)), top = Math.max(step, Math.ceil(max / step) * step);
+  const H = 168, y = v => (1 - v / top) * H;
+  let h = '';
+  for (let v = 0; v <= top + 1e-9; v += step) h += `<div class="st-grid" style="top:${y(v)}px"></div><div class="st-yl" style="top:${y(v)}px">${v >= 60 && v % 60 === 0 ? v / 60 + ' sa' : v + (v + step > top + 1e-9 && v ? ' dk' : '')}</div>`;
+  const avgM = tot.s / 60 / (STA.r === 'y' ? Math.max(1, Math.min(12, STA.off === 0 ? now.getMonth() + 1 : 12)) : elapsed);
+  if (max > 0 && avgM > 0) h += `<div class="st-avg" style="top:${y(avgM)}px"><span>ort. ${fmtDur(avgM * 60)}</span></div>`;
+  const tk = dKey(now);
+  h += '<div class="st-cols">' + cols.map((c, i) => `<div class="st-col${STA.r !== 'y' && dKey(c.a) === tk ? ' today' : ''}${STA.sel === i ? ' on' : ''}" data-i="${i}" role="img" aria-label="${c.tip}: ${fmtDur(c.s)}">` +
+    `<div class="st-bar" style="height:${c.s ? Math.max(2, mins[i] / top * H) : 0}px"></div><span class="st-x">${c.x}</span></div>`).join('') + '</div>';
+  if (max === 0) h += '<div class="st-empty">Bu dönemde dinleme yok</div>';
+  if (STA.sel >= 0 && cols[STA.sel]) {
+    const c = cols[STA.sel], left = 34 + (STA.sel + .5) / cols.length * ($('#stChart').clientWidth - 34);
+    h += `<div class="st-tip" style="left:${Math.max(70, Math.min($('#stChart').clientWidth - 70, left))}px;top:${Math.max(0, y(mins[STA.sel]) - 52)}px"><b>${c.tip}</b><br>${fmtDur(c.s)} · ${fmtN(c.w)} kelime</div>`;
+  }
+  $('#stChart').innerHTML = h;
+  // kitaplar
+  const books = Object.entries(tot.d).sort((a, b) => b[1] - a[1]), bmax = books.length ? books[0][1] : 1;
+  $('#stBooks').innerHTML = books.length ? books.map(([id, s]) => `<li><span>${esc(titleOf(id))}</span><b>${fmtDur(s)}</b><i style="--w:${Math.max(2, s / bmax * 100)}%"></i></li>`).join('') : '<li class="empty">Bu dönemde kitap yok</li>';
+  $('#stTable').innerHTML = `<table><tr><th>${P.unit === 'ay' ? 'Ay' : 'Gün'}</th><th>Süre</th><th>Kelime</th></tr>` +
+    cols.map(c => `<tr><td>${c.tip}</td><td>${fmtDur(c.s)}</td><td>${fmtN(c.w)}</td></tr>`).join('') + '</table>';
+}
+$('#stSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; STA.r = b.dataset.r; STA.off = 0; STA.sel = -1; renderStats(); };
+$('#stPrev').onclick = () => { STA.off--; STA.sel = -1; renderStats(); };
+$('#stNext').onclick = () => { if (STA.off < 0) { STA.off++; STA.sel = -1; renderStats(); } };
+$('#stChart').onclick = e => { const c = e.target.closest('.st-col'); STA.sel = c && +c.dataset.i !== STA.sel ? +c.dataset.i : -1; renderStats(); };
+$('#stChart').addEventListener('mousemove', e => { const c = e.target.closest('.st-col'); const i = c ? +c.dataset.i : -1; if (i !== STA.sel && matchMedia('(hover:hover)').matches) { STA.sel = i; renderStats(); } });
+$('#stChart').addEventListener('mouseleave', () => { if (matchMedia('(hover:hover)').matches && STA.sel >= 0) { STA.sel = -1; renderStats(); } });
+$$('.nav').forEach(n => n.addEventListener('click', () => { if (n.dataset.v === 'vStats') renderStats(); }));
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#vStats').hidden) renderStats(); });
 
 /* ---------- Başlat ---------- */
 (async () => {

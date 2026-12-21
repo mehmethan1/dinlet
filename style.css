@@ -164,3 +164,46 @@ main{padding:0 16px;max-width:720px;margin:0 auto}
 .sh-info{margin:0;color:var(--mut);font-size:14px;line-height:1.5}
 .sheet .sh-chk{flex-direction:row;align-items:center;gap:10px;color:inherit;font-size:15px;line-height:1.35}
 .sh-chk input{width:20px;height:20px;accent-color:var(--acc)}
+
+/* Metin düzeltme */
+.fix-nav{display:flex;align-items:center;justify-content:space-between}
+.fix-nav b{font-size:14px;color:var(--mut)}
+#fixText{font:16px/1.5 Georgia,serif;min-height:40vh}
+#docInfo{margin:-4px 0 2px}
+
+/* İstatistikler */
+.st-tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
+.st-tile{background:var(--card);border-radius:14px;padding:10px 8px;display:flex;flex-direction:column;gap:2px}
+.st-tile small{color:var(--mut);font-size:12px}
+.st-tile b{font-size:18px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.st-head{display:flex;align-items:center;justify-content:space-between;margin:12px 0 2px}
+.st-head b{font-size:16px}
+.st-head .icon-btn{font-size:26px}
+.st-head .icon-btn:disabled{opacity:.25}
+.st-sum{color:var(--mut);font-size:13px;line-height:1.6;min-height:42px}
+.st-sum b{color:var(--tx);font-variant-numeric:tabular-nums}
+.st-chart{position:relative;height:190px;margin:10px 0 4px;padding:0 0 22px 34px}
+.st-grid{position:absolute;left:34px;right:0;height:1px;background:var(--line)}
+.st-yl{position:absolute;left:0;width:32px;white-space:nowrap;text-align:right;font-size:11px;color:var(--mut);transform:translateY(-50%)}
+.st-avg{position:absolute;left:34px;right:0;border-top:1.5px dashed var(--mut);pointer-events:none}
+.st-avg span{position:absolute;right:0;top:-17px;font-size:11px;color:var(--mut);background:var(--bg);padding:0 3px}
+.st-cols{position:absolute;left:34px;right:0;top:0;bottom:22px;display:flex;align-items:flex-end;gap:2px}
+.st-col{flex:1;height:100%;display:flex;align-items:flex-end;justify-content:center;position:relative;cursor:pointer;min-width:0}
+.st-bar{width:100%;max-width:24px;background:#6b7bff;border-radius:4px 4px 0 0;min-height:0}
+.st-col.on .st-bar,.st-col:hover .st-bar{background:#8f9bff}
+.st-col.today .st-x{color:var(--tx);font-weight:700}
+.st-x{position:absolute;bottom:-20px;font-size:11px;color:var(--mut);white-space:nowrap}
+.st-tip{position:absolute;z-index:3;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;line-height:1.5;pointer-events:none;white-space:nowrap;transform:translateX(-50%);box-shadow:0 4px 14px #0008}
+.st-empty{position:absolute;inset:0 0 22px 34px;display:grid;place-items:center;color:var(--mut);font-size:14px}
+.st-books{list-style:none;padding:0;margin:0}
+.st-books li{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+.st-books li span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st-books li b{font-variant-numeric:tabular-nums;font-weight:600}
+.st-books li i{grid-column:1/-1;height:4px;border-radius:2px;background:var(--card2);overflow:hidden}
+.st-books li i::after{content:'';display:block;height:100%;width:var(--w);background:#6b7bff;border-radius:2px}
+.st-table{margin:14px 0;color:var(--mut);font-size:13px}
+.st-table summary{cursor:pointer;padding:6px 0}
+.st-table table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.st-table td,.st-table th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:right}
+.st-table td:first-child,.st-table th:first-child{text-align:left}
+.st-table td{color:var(--tx)}

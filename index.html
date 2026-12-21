@@ -49,6 +49,23 @@
     </div>
     <ul id="libList" class="liblist"></ul>
   </section>
+
+  <section id="vStats" class="view" hidden>
+    <h1>Dinleme</h1>
+    <div class="st-tiles">
+      <div class="st-tile"><small>Bugün</small><b id="stToday"></b></div>
+      <div class="st-tile"><small>Bu hafta</small><b id="stWeek"></b></div>
+      <div class="st-tile"><small>Bu ay</small><b id="stMonth"></b></div>
+      <div class="st-tile"><small>Seri</small><b id="stStreak"></b></div>
+    </div>
+    <div class="seg" id="stSeg"><button data-r="w" class="on">Hafta</button><button data-r="m">Ay</button><button data-r="y">Yıl</button></div>
+    <div class="st-head"><button class="icon-btn" id="stPrev" aria-label="Önceki">‹</button><b id="stRange"></b><button class="icon-btn" id="stNext" aria-label="Sonraki">›</button></div>
+    <div class="st-sum" id="stSum"></div>
+    <div class="st-chart" id="stChart"></div>
+    <h2>Kitaplar</h2>
+    <ul class="st-books" id="stBooks"></ul>
+    <details class="st-table"><summary>Tablo olarak gör</summary><div id="stTable"></div></details>
+  </section>
 </main>
 
 <div id="mini" class="mini" hidden>
@@ -61,6 +78,7 @@
 <nav class="bottom">
   <button class="nav on" data-v="vHome"><span>⌂</span>Ev</button>
   <button class="nav" data-v="vLib"><span>☰</span>Kütüphane</button>
+  <button class="nav" data-v="vStats"><span>📊</span>İstatistik</button>
   <button class="fab" data-act="add" aria-label="Ekle">＋</button>
 </nav>
 
@@ -153,11 +171,22 @@
 
 <div class="sheet" id="sDoc" hidden>
   <h3 id="docTitle"></h3>
+  <p class="hint" id="docInfo" hidden></p>
+  <button class="row" id="docFix">✏️ Metni düzelt (yanlış okunan kelimeler)</button>
+  <button class="row" id="docReocr">🔍 Sayfaları yeniden oku (daha doğru)</button>
   <button class="row" id="docRename">✎ Yeniden adlandır</button>
   <button class="row" id="docRestart">↺ Baştan başla</button>
   <button class="row" id="docCopy">⧉ Metni kopyala</button>
   <button class="row" id="docExport">📤 Başka cihaza gönder (AirDrop / dosya)</button>
   <button class="row danger" id="docDelete">🗑 Sil</button>
+</div>
+
+<div class="sheet" id="sFix" hidden>
+  <h3>Metni düzelt</h3>
+  <div class="fix-nav" id="fixNav"><button class="icon-btn" id="fixPrev">◀</button><b id="fixPg"></b><button class="icon-btn" id="fixNext">▶</button></div>
+  <textarea id="fixText" rows="12" spellcheck="true" lang="tr"></textarea>
+  <p class="hint">Yanlış okunan kelimeyi düzelt, eksik kelimeyi ekle. Kitap sayfasındaki vurgular yeni metne göre ayarlanır. Okunan cümle seçili gelir.</p>
+  <button class="primary" id="fixSave">Kaydet</button>
 </div>
 
 <div class="sheet" id="sShare" hidden>
