@@ -267,23 +267,111 @@ function layoutText(data) {
   });
   return { text, words };
 }
+/* Telefon fotoğrafı için ön işlem: gri ton, ışık/gölge farkını sil (arka plana böl), küçük yazıyı büyüt */
+function prepForOCR(c) {
+  const k = Math.min(2.5, Math.max(1, 2400 / Math.max(c.width, c.height)));
+  const W = Math.round(c.width * k), H = Math.round(c.height * k);
+  const o = document.createElement('canvas'); o.width = W; o.height = H;
+  const ox = o.getContext('2d', { willReadFrequently: true }); ox.imageSmoothingQuality = 'high'; ox.drawImage(c, 0, 0, W, H);
+  const id = ox.getImageData(0, 0, W, H), d = id.data, N = W * H, g = new Uint8ClampedArray(N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+  // arka plan: küçült, yazıyı yok etmek için en açık komşuyu al, geri büyüt
+  const sw = Math.max(8, Math.ceil(W / 24)), sh = Math.max(8, Math.ceil(H / 24));
+  const sm = document.createElement('canvas'); sm.width = sw; sm.height = sh; const sx = sm.getContext('2d', { willReadFrequently: true });
+  sx.drawImage(o, 0, 0, sw, sh);
+  let sd = sx.getImageData(0, 0, sw, sh), a = new Uint8ClampedArray(sw * sh);
+  for (let i = 0; i < sw * sh; i++) a[i] = (sd.data[i * 4] * 77 + sd.data[i * 4 + 1] * 150 + sd.data[i * 4 + 2] * 29) >> 8;
+  for (let it = 0; it < 2; it++) {
+    const b = new Uint8ClampedArray(a.length);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+      let m = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < sh && xx >= 0 && xx < sw) { const v = a[yy * sw + xx]; if (v > m) m = v; } }
+      b[y * sw + x] = m;
+    }
+    a = b;
+  }
+  for (let i = 0; i < sw * sh; i++) { sd.data[i * 4] = sd.data[i * 4 + 1] = sd.data[i * 4 + 2] = a[i]; sd.data[i * 4 + 3] = 255; }
+  sx.putImageData(sd, 0, 0);
+  const bg = document.createElement('canvas'); bg.width = W; bg.height = H; const bx = bg.getContext('2d', { willReadFrequently: true });
+  bx.imageSmoothingQuality = 'high'; bx.drawImage(sm, 0, 0, W, H);
+  const bd = bx.getImageData(0, 0, W, H).data, hist = new Uint32Array(256), f = new Uint8ClampedArray(N);
+  for (let i = 0; i < N; i++) { f[i] = g[i] * 255 / Math.max(24, bd[i * 4]); hist[f[i]]++; }
+  let lo = 0, acc = 0; while (lo < 200 && (acc += hist[lo]) < N * .01) lo++;
+  for (let i = 0, j = 0; i < N; i++, j += 4) { const v = (f[i] - lo) * 255 / (255 - lo); d[j] = d[j + 1] = d[j + 2] = v; }
+  ox.putImageData(id, 0, 0);
+  return o;
+}
+
+/* Gemini ile yazı tanıma (Türkçede çok daha doğru); kelimelerin yeri Tesseract'tan eşlenir */
+// Hızlı model önce (düşünme kapalı ≈ 2 sn); hata/hak biterse sıradakine geçilir
+const GOCR = [['gemini-flash-lite-latest', { thinkingConfig: { thinkingLevel: 'minimal' } }], ['gemini-flash-lite-latest', {}], ['gemini-2.5-flash-lite', {}], ['gemini-3.1-flash-lite', {}]];
+const OCR_PROMPT = 'Bu bir kitap ya da belge sayfasının fotoğrafı. Sayfadaki ana metni kelimesi kelimesine, hiçbir kelimeyi atlamadan, eklemeden ve değiştirmeden yaz. Satır sonundaki heceleme tirelerini kaldırıp kelimeyi birleştir. Satır sonlarını birleştir, paragrafları boş satırla ayır. Sayfa numarasını, üst ve alt bilgiyi yazma. Açıklama ya da biçimlendirme ekleme, sadece metni yaz.';
+async function gemOCR(c) {
+  const k = Math.min(1, 2000 / Math.max(c.width, c.height)), t = document.createElement('canvas');
+  t.width = c.width * k | 0; t.height = c.height * k | 0; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+  const data = t.toDataURL('image/jpeg', .88).split(',')[1];
+  let last;
+  for (const [m, extra] of GOCR) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gkey },
+      body: JSON.stringify({ contents: [{ parts: [{ inlineData: { mimeType: 'image/jpeg', data } }, { text: OCR_PROMPT }] }], generationConfig: { temperature: 0, ...extra } }),
+    }).catch(e => ({ ok: false, status: 0, json: async () => ({ error: { message: e.message } }) }));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { last = new Error((j.error && j.error.message) || 'HTTP ' + r.status); last.status = r.status; if (r.status === 403 || r.status === 401) throw last; continue; }
+    const txt = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map(p => p.text || '').join('');
+    return txt.replace(/\r/g, '').replace(/[*_#`]+/g, '').replace(/(\p{L})-\n(\p{Ll})/gu, '$1$2')
+      .replace(/([^\n])\n(?!\n)/g, '$1 ').replace(/\n{2,}/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
+  }
+  throw last || new Error('Gemini yanıt vermedi');
+}
+function alignGem(gt, L) {      // Gemini kelimelerini Tesseract kutularına eşle (düzenleme mesafesiyle hizalama)
+  const norm = x => x.toLocaleLowerCase('tr').replace(/[^\p{L}\p{N}]/gu, '');
+  const T = [];
+  for (const w of L ? L.words : []) { const z = T[T.length - 1]; if (z && w[0] === z.b) { z.b = w[1]; z.bx.push(w.slice(2)); } else T.push({ a: w[0], b: w[1], bx: [w.slice(2)] }); }
+  T.forEach(t => t.n = norm(L.text.slice(t.a, t.b)));
+  const G = []; gt.replace(/\S+/g, (m, o) => { G.push({ a: o, b: o + m.length, n: norm(m) }); return m; });
+  const n = G.length, m = T.length; if (!n || !m) return { text: gt, words: [] };
+  const lev = (a, b) => { if (a === b) return 0; let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = q; } return p[b.length]; };
+  const sub = (a, b) => a === b ? 0 : (!a || !b) ? .9 : lev(a, b) / Math.max(a.length, b.length);
+  const GAP = .6, D = new Float32Array((n + 1) * (m + 1)), B = new Uint8Array((n + 1) * (m + 1)), at = (i, j) => i * (m + 1) + j;
+  for (let i = 1; i <= n; i++) { D[at(i, 0)] = i * GAP; B[at(i, 0)] = 1; }
+  for (let j = 1; j <= m; j++) { D[at(0, j)] = j * GAP; B[at(0, j)] = 2; }
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+    let v = D[at(i - 1, j - 1)] + sub(G[i - 1].n, T[j - 1].n), b = 0;
+    const u = D[at(i - 1, j)] + GAP; if (u < v) { v = u; b = 1; }
+    const l = D[at(i, j - 1)] + GAP; if (l < v) { v = l; b = 2; }
+    D[at(i, j)] = v; B[at(i, j)] = b;
+  }
+  const words = []; let i = n, j = m;
+  while (i > 0 || j > 0) {
+    const b = B[at(i, j)];
+    if (i > 0 && j > 0 && b === 0) { for (const bx of T[j - 1].bx) words.push([G[i - 1].a, G[i - 1].b, ...bx]); i--; j--; }
+    else if (i > 0 && (j === 0 || b === 1)) i--; else j--;
+  }
+  return { text: gt, words: words.reverse() };
+}
+
 async function ocrToDoc(n, getCanvas, title) {
   try {
     busy('Yazı tanıma hazırlanıyor (ilk seferde biraz sürer)…', 0);
-    const w = await getOCR(), pages = [], lay = [], imgs = []; let thumb = '';
+    const w = await getOCR(), pages = [], lay = [], imgs = []; let thumb = '', useGem = !!S.gkey, gemErr = null;
     for (let i = 0; i < n; i++) {
       busy(`Sayfa ${i + 1}/${n} hazırlanıyor…`, i / n);
       const c = await getCanvas(i); if (!i) thumb = thumbOf(c);
+      const gp = useGem ? gemOCR(c).catch(e => { gemErr = e; return null; }) : null;   // Gemini aynı anda çalışsın
+      const pc = prepForOCR(c);
       ocrProg = p => busy(`Sayfa ${i + 1}/${n} okunuyor…`, (i + p) / n);
-      const { data } = await w.recognize(c);
-      const L = layoutText(data);
+      const { data } = await w.recognize(pc);
+      let L = layoutText(data);
+      if (gp) { busy(`Sayfa ${i + 1}/${n}: Gemini okuyor…`, (i + 1) / n); const gt = await gp; if (gt) L = alignGem(gt, L); else useGem = false; }
       pages.push(L ? L.text : cleanOCR(data.text));
-      lay.push({ w: c.width, h: c.height, words: L ? L.words : [] });
+      lay.push({ w: pc.width, h: pc.height, words: L ? L.words : [] });
       const k = Math.min(1, 1800 / Math.max(c.width, c.height)), sc = document.createElement('canvas');   // saklanacak resim (küçültülmüş)
       sc.width = c.width * k | 0; sc.height = c.height * k | 0; sc.getContext('2d').drawImage(c, 0, 0, sc.width, sc.height);
       imgs.push(await new Promise(ok => sc.toBlob(ok, 'image/jpeg', .82)));
     }
-    busy(); addDoc(title || 'Tarama ' + new Date().toLocaleDateString('tr-TR'), pages, 'scan', thumb, lay, imgs);
+    busy(); if (gemErr) toast('Gemini ile okunamadı, telefonun yazı tanıması kullanıldı: ' + gemErr.message, 4500);
+    addDoc(title || 'Tarama ' + new Date().toLocaleDateString('tr-TR'), pages, 'scan', thumb, lay, imgs);
   } catch (e) { busy(); toast('Tarama başarısız: ' + e.message); }
 }
 function handleImages(files, kind = 'scan') {
@@ -340,7 +428,7 @@ async function startCam() {
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('yok');
     SC.stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 }, aspectRatio: { ideal: 4 / 3 } } });
     if ($('#scan').hidden || !SC.camOn) return stopCam();
     const v = $('#scVideo'); v.srcObject = SC.stream; await v.play().catch(() => {});
     $('#scNoCam').hidden = true;
@@ -370,13 +458,13 @@ async function scAddCanvas(c) {
 }
 async function scAddFiles(files) {
   if ($('#scan').hidden) $('#scan').hidden = false;
-  for (const f of files) { try { await scAddCanvas(await fileToCanvas(f, 2400)); } catch { toast('Bir fotoğraf açılamadı'); } }
+  for (const f of files) { try { await scAddCanvas(await fileToCanvas(f, 3000)); } catch { toast('Bir fotoğraf açılamadı'); } }
 }
 function snap() {
   if (!SC.camOn) return startCam();
   if (!SC.stream) return $('#inScan').click();          // canlı kamera yoksa telefonun kamerası
   const v = $('#scVideo'); if (!v.videoWidth) return;
-  const k = Math.min(1, 2400 / Math.max(v.videoWidth, v.videoHeight));
+  const k = Math.min(1, 3000 / Math.max(v.videoWidth, v.videoHeight));
   const c = document.createElement('canvas'); c.width = v.videoWidth * k | 0; c.height = v.videoHeight * k | 0;
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   const fl = $('#scFlash'); fl.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
@@ -438,7 +526,7 @@ function warp(R, q, max) {             // dörtgeni dikdörtgene düzelt (eğik 
   }
   ox.putImageData(od, 0, 0); return out;
 }
-async function pageCanvas(p, max = 2400) {
+async function pageCanvas(p, max = 3000) {
   const R = rotCanvas(await fileToCanvas(p.blob, max), p.rot);
   return p.quad ? warp(R, p.quad, max) : R;
 }
