@@ -69,9 +69,16 @@
   <div class="p-head">
     <button class="icon-btn" id="pClose" aria-label="Küçült"><svg viewBox="0 0 24 24" width="24" height="24"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg></button>
     <b id="pTitle"></b>
+    <button class="icon-btn pv-btn" id="pView" hidden></button>
     <button class="icon-btn" id="pMore">⋯</button>
   </div>
   <div id="pText" class="p-text"></div>
+  <div id="pImgBox" class="p-imgbox" hidden>
+    <div id="pImg" class="p-img">
+      <div id="piWrap" class="pi-wrap"><img id="piImg" alt=""><div id="piSent" class="pi-layer"></div><div id="piWord" class="pi-layer"></div></div>
+    </div>
+    <button id="piZoom" class="pi-zoom" aria-label="Yakınlaştır">＋</button>
+  </div>
   <div class="p-ctrl">
     <div class="p-meta"><span id="pPage"></span><span id="pTime"></span></div>
     <input id="pSeek" type="range" min="0" max="0" value="0">
@@ -136,7 +143,7 @@
     </select></label>
     <label>Gemini anahtarı<input id="gKey" type="password" autocomplete="off" placeholder="Anahtarı buraya yapıştır"></label>
     <p class="hint" id="gQuota"></p>
-    <p class="hint">Ücretsiz hesapta her model için günde yaklaşık 10 istek var (bir istek ≈ 5 dakikaya kadar okuma). Biri bitince diğerine, ikisi de bitince telefon sesine geçilir. Dinlenen sesler telefonda saklanır, tekrar dinlemek hak harcamaz. Anahtar sadece bu cihazda durur.</p>
+    <p class="hint">Hak sınırını Google belirler (ücretsiz anahtarda az, faturalandırma açık projede çok daha fazla). Bir modelin günlük hakkı biterse diğerine, ikisi de bitince telefon sesine geçilir. Dinlenen sesler telefonda saklanır, tekrar dinlemek hak harcamaz. Anahtar sadece bu cihazda durur.</p>
   </div>
   <label>Hız <b id="rateLbl"></b><input id="rateIn" type="range" min="0.5" max="3" step="0.05"></label>
   <label>Yazı boyu<input id="fontIn" type="range" min="14" max="28" step="1"></label>

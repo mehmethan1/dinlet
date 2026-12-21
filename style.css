@@ -144,3 +144,14 @@ main{padding:0 16px;max-width:720px;margin:0 auto}
 .ed-tools span{font-size:20px;color:#fff}
 .ed-tools button.danger span,.ed-tools button.danger{color:#ff6b6b}
 .ed-tools button:disabled{opacity:.3}
+
+/* Kitap sayfası görünümü */
+.pv-btn span{font:700 18px Georgia,serif}
+.p-imgbox{flex:1;min-height:0;position:relative;margin:0 10px}
+.p-img{position:absolute;inset:0;overflow:auto;border-radius:10px;background:#1c1c22;-webkit-overflow-scrolling:touch}
+.pi-wrap{position:relative;width:100%;cursor:pointer}
+.pi-wrap img{position:absolute;inset:0;width:100%;height:100%;display:block}
+.pi-layer{position:absolute;inset:0;pointer-events:none}
+.ps{position:absolute;background:rgba(255,213,74,.32);border-radius:4px;mix-blend-mode:multiply}
+.pw{position:absolute;background:rgba(75,92,255,.22);border-bottom:4px solid #3b4bd8;border-radius:4px 4px 1px 1px;transition:left .08s linear,top .08s linear,width .08s linear}
+.pi-zoom{position:absolute;right:10px;bottom:10px;width:42px;height:42px;border-radius:50%;background:#000b;color:#fff;font-size:22px;box-shadow:0 2px 8px #0008}

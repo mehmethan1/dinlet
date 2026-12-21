@@ -7,11 +7,12 @@ const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','
 const DB = (() => {
   let dbp;
   const open = () => dbp || (dbp = new Promise((ok, no) => {
-    const r = indexedDB.open('dinlet', 2);
+    const r = indexedDB.open('dinlet', 3);
     r.onupgradeneeded = () => {
       const db = r.result;
       if (!db.objectStoreNames.contains('docs')) db.createObjectStore('docs', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio');   // Gemini sesleri (blob)
+      if (!db.objectStoreNames.contains('img')) db.createObjectStore('img');       // taranan sayfa resimleri
     };
     r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
   }));
@@ -29,6 +30,9 @@ const DB = (() => {
     aget: k => tx('readonly', s => s.get(k), 'audio'),
     aput: (k, blob) => tx('readwrite', s => s.put(blob, k), 'audio'),
     adelDoc: id => tx('readwrite', s => s.delete(IDBKeyRange.bound(id + '|', id + '|￿')), 'audio'),
+    iget: k => tx('readonly', s => s.get(k), 'img'),
+    iput: (k, blob) => tx('readwrite', s => s.put(blob, k), 'img'),
+    idelDoc: id => tx('readwrite', s => s.delete(IDBKeyRange.bound(id + '|', id + '|￿')), 'img'),
   };
 })();
 
@@ -80,8 +84,9 @@ function splitSentences(text) {
 function buildSentences(doc) {
   const res = []; let c = 0;
   doc.pages.forEach((pg, p) => {
+    let o = 0;
     pg.split(/\n\s*\n|\n/).map(x => x.trim()).filter(Boolean).forEach((para, g) => {
-      splitSentences(para).forEach(t => { res.push({ t, p, g, c }); c += t.length + 1; });
+      splitSentences(para).forEach(t => { const f = pg.indexOf(t, o); if (f >= 0) o = f; res.push({ t, p, g, c, o }); o += t.length; c += t.length + 1; });
     });
   });
   return res;
@@ -145,11 +150,13 @@ document.addEventListener('click', e => {
 });
 
 /* ---------- Belge oluşturma ---------- */
-async function addDoc(title, pages, kind, thumb) {
-  pages = pages.map(p => p.trim()).filter(Boolean);
+async function addDoc(title, pages, kind, thumb, lay, imgs) {
+  if (lay) { const keep = pages.map((p, i) => p.trim() ? i : -1).filter(i => i >= 0); pages = keep.map(i => pages[i]); lay = keep.map(i => lay[i]); imgs = keep.map(i => imgs[i]); }
+  else pages = pages.map(p => p.trim()).filter(Boolean);
   if (!pages.length) { toast('Okunacak yazı bulunamadı'); return; }
   const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: title || pages[0].slice(0, 40), kind, thumb: thumb || '',
     pages, created: Date.now(), opened: Date.now(), pos: 0 };
+  if (lay) { d.lay = lay; await Promise.all(imgs.map((b, i) => DB.iput(d.id + '|' + i, b))); }
   d.total = buildSentences(d).length;
   await DB.put(d); docs.push(d); render();
   openDoc(d.id, true);
@@ -237,14 +244,51 @@ async function ocrCanvases(canvases, label) {
   }
   return out;
 }
-async function handleImages(files, kind = 'scan') {
-  if (!files.length) return;
+/* Yazı tanıma + kelime konumları: sayfa metni kelimelerden kurulur, her kelimenin
+   metindeki yeri [a,b] ve resimdeki kutusu saklanır (kitap sayfası üstünde takip için) */
+function layoutText(data) {
+  const paras = data.paragraphs && data.paragraphs.length ? data.paragraphs : (data.blocks || []).flatMap(b => b.paragraphs || []);
+  const list = [];
+  for (const pa of paras) (pa.lines || []).forEach((ln, li) => (ln.words || []).forEach((w, wi, ws) => {
+    const t = (w.text || '').replace(/[|¦]/g, '').trim();
+    if (!t || (!/[\p{L}\p{N}]/u.test(t) && t.length <= 2 && (w.confidence || 0) < 60 && !/^[“"'(«—–-]$/.test(t))) return;
+    list.push({ t, bb: w.bbox, lineEnd: wi === ws.length - 1, paraStart: li === 0 && wi === 0 });
+  }));
+  if (!list.length) return null;
+  let text = '', join = false; const words = [];
+  list.forEach((w, i) => {
+    let t = w.t;
+    if (text) text += join ? '' : w.paraStart && /[.!?:;"”»]$/.test(text) ? '\n' : ' ';
+    join = false;
+    const nx = list[i + 1];
+    if (w.lineEnd && /\p{L}-$/u.test(t) && nx && /^\p{Ll}/u.test(nx.t)) { t = t.slice(0, -1); join = true; }   // satır sonu hecelemesi
+    words.push([text.length, text.length + t.length, w.bb.x0, w.bb.y0, w.bb.x1, w.bb.y1]);
+    text += t;
+  });
+  return { text, words };
+}
+async function ocrToDoc(n, getCanvas, title) {
   try {
     busy('Yazı tanıma hazırlanıyor (ilk seferde biraz sürer)…', 0);
-    const cvs = []; for (const f of files) cvs.push(await fileToCanvas(f));
-    const pages = await ocrCanvases(cvs, 'Sayfa');
-    busy(); addDoc(files.length === 1 && kind !== 'scan' ? baseName(files[0].name) : 'Tarama ' + new Date().toLocaleDateString('tr-TR'), pages, 'scan', thumbOf(cvs[0]));
+    const w = await getOCR(), pages = [], lay = [], imgs = []; let thumb = '';
+    for (let i = 0; i < n; i++) {
+      busy(`Sayfa ${i + 1}/${n} hazırlanıyor…`, i / n);
+      const c = await getCanvas(i); if (!i) thumb = thumbOf(c);
+      ocrProg = p => busy(`Sayfa ${i + 1}/${n} okunuyor…`, (i + p) / n);
+      const { data } = await w.recognize(c);
+      const L = layoutText(data);
+      pages.push(L ? L.text : cleanOCR(data.text));
+      lay.push({ w: c.width, h: c.height, words: L ? L.words : [] });
+      const k = Math.min(1, 1800 / Math.max(c.width, c.height)), sc = document.createElement('canvas');   // saklanacak resim (küçültülmüş)
+      sc.width = c.width * k | 0; sc.height = c.height * k | 0; sc.getContext('2d').drawImage(c, 0, 0, sc.width, sc.height);
+      imgs.push(await new Promise(ok => sc.toBlob(ok, 'image/jpeg', .82)));
+    }
+    busy(); addDoc(title || 'Tarama ' + new Date().toLocaleDateString('tr-TR'), pages, 'scan', thumb, lay, imgs);
   } catch (e) { busy(); toast('Tarama başarısız: ' + e.message); }
+}
+function handleImages(files, kind = 'scan') {
+  if (!files.length) return;
+  ocrToDoc(files.length, i => fileToCanvas(files[i]), files.length === 1 && kind !== 'scan' ? baseName(files[0].name) : '');
 }
 async function handlePDF(file) {
   try {
@@ -488,18 +532,7 @@ $('#edSave').onclick = async () => {
 $('#scDone').onclick = async () => {
   const pages = SC.pages.slice(); if (!pages.length) return;
   closeScan();
-  try {
-    busy('Yazı tanıma hazırlanıyor (ilk seferde biraz sürer)…', 0);
-    const w = await getOCR(), out = []; let thumb = '';
-    for (let i = 0; i < pages.length; i++) {
-      busy(`Sayfa ${i + 1}/${pages.length} hazırlanıyor…`, i / pages.length);
-      const c = await pageCanvas(pages[i]); if (!i) thumb = thumbOf(c);
-      ocrProg = p => busy(`Sayfa ${i + 1}/${pages.length} okunuyor…`, (i + p) / pages.length);
-      const { data } = await w.recognize(c);
-      out.push(cleanOCR(data.text));
-    }
-    busy(); addDoc('Tarama ' + new Date().toLocaleDateString('tr-TR'), out, 'scan', thumb);
-  } catch (e) { busy(); toast('Tarama başarısız: ' + e.message); }
+  ocrToDoc(pages.length, i => pageCanvas(pages[i]));
 };
 $('#inPhotos').onchange = e => { const f = [...e.target.files]; e.target.value = ''; handleImages(f); };
 
@@ -575,12 +608,12 @@ function setWait(w) { $('#pPlay').classList.toggle('wait', w); }
 // Ücretsiz Gemini hakkı az (model başına günde ~10 istek), bu yüzden:
 // ilk parça kısa (ses çabuk başlasın), sonrakiler uzun; üretilen sesler cihazda saklanır, geri sarınca tekrar istenmez.
 const GMODELS = { 'gemini-3.8-flash-tts': 'Flash', 'gemini-3.8-flash-lite-tts': 'Lite' };
-const DAILY = 10;
+// Sınırı uygulama tahmin etmez: Google "günlük hak bitti" derse o model bugünlük atlanır (hesabın sınırı neyse o geçerli).
 const qDay = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10);   // Google günü (Pasifik saati) yaklaşık
-function quota() { let q = store.get('gq', {}); if (q.day !== qDay()) q = { day: qDay() }; return q; }
-function useQuota(m, n) { const q = quota(); q[m] = n == null ? (q[m] || 0) + 1 : n; store.set('gq', q); showQuota(); }
-const left = m => Math.max(0, DAILY - (quota()[m] || 0));
-function showQuota() { const el = $('#gQuota'); if (el) el.textContent = 'Bugün kalan ücretsiz istek: ' + Object.entries(GMODELS).map(([m, n]) => `${n} ${left(m)}/${DAILY}`).join(' · '); }
+function quota() { let q = store.get('gq2', {}); if (q.day !== qDay()) q = { day: qDay() }; return q; }
+function useQuota(m, out) { const q = quota(); if (out) q[m + '!'] = 1; else q[m] = (q[m] || 0) + 1; store.set('gq2', q); showQuota(); }
+const left = m => quota()[m + '!'] ? 0 : 1;
+function showQuota() { const el = $('#gQuota'), q = quota(); if (el) el.textContent = 'Bugün kullanılan istek: ' + Object.entries(GMODELS).map(([m, n]) => `${n} ${q[m] || 0}${q[m + '!'] ? ' (hak bitti)' : ''}`).join(' · '); }
 
 function buildChunks() {}
 function chunkFrom(a, max) {
@@ -604,7 +637,7 @@ async function gemTTS(text, model = S.gmodel) {
     const e = new Error(msg); e.status = r.status;
     e.daily = /per day|PerDay/i.test(JSON.stringify(j));
     const w = msg.match(/retry in ([\d.]+)s/); e.wait = w ? +w[1] : 0;
-    if (e.daily) useQuota(model, DAILY);
+    if (e.daily) useQuota(model, true);
     throw e;
   }
   useQuota(model);
@@ -618,6 +651,7 @@ async function gemTTS(text, model = S.gmodel) {
 // Bu belgede, bu sesle hazırlanmış (ya da hazırlanmakta olan) parçalar
 const inflight = new Map();   // anahtar → {c, p: Promise<blobURL>}
 const urls = new Map();       // anahtar → blobURL
+const blobs = new Map(), timings = new Map();
 const akey = c => [cur.id, c.a, c.b, S.gvoice].join('|');
 function findChunk(i) {
   for (const [k, v] of inflight) if (k.startsWith(cur.id + '|') && k.endsWith('|' + S.gvoice) && v.c.a <= i && i <= v.c.b) return v.c;
@@ -651,7 +685,7 @@ function chunkAudio(c) {
       doc.ac = (doc.ac || []).filter(r => !(r.v === S.gvoice && r.a === c.a && r.b === c.b));
       doc.ac.push({ a: c.a, b: c.b, v: S.gvoice }); DB.put(doc);
     }
-    const u = URL.createObjectURL(blob); urls.set(key, u); return u;
+    blobs.set(key, blob); const u = URL.createObjectURL(blob); urls.set(key, u); return u;
   })();
   inflight.set(key, { c, p });
   p.finally(() => inflight.delete(key)).catch(() => {});
@@ -673,22 +707,88 @@ async function gemFrom(i, my) {
   if (my !== token) return;
   // sonraki parçayı şimdiden hazırla (zaten varsa istek gitmez)
   if (c.b + 1 < sents.length && !findChunk(c.b + 1)) chunkAudio(chunkFrom(c.b + 1, nextSize(c))).catch(() => {});
+  const tm = await chunkTiming(c).catch(() => null); if (my !== token) return;
   au.src = url; au.playbackRate = S.rate; au.defaultPlaybackRate = S.rate;
-  const total = chunkText(c).length, before = sents[i].c - sents[c.a].c;
+  const offs = chunkOffs(c), total = chunkText(c).length, before = offs[i - c.a];
+  const t2c = t => tm ? timeToChar(tm, t) : (t / au.duration) * total;
+  const c2t = ch => tm ? charToTime(tm, ch) : au.duration * ch / total;
   const start = () => {
     if (my !== token) return;
-    if (before > 0 && isFinite(au.duration)) au.currentTime = au.duration * before / total;
+    if (before > 0 && isFinite(au.duration)) au.currentTime = Math.max(0, c2t(before) - .05);
     au.play().then(() => setWait(false)).catch(() => { if (my === token) { setWait(false); setPlaying(false); toast('Çalmak için ▶ tuşuna bas'); } });
   };
   if (au.readyState >= 1) start(); else au.addEventListener('loadedmetadata', start, { once: true });
   au.onended = () => { if (my === token && playing) speakFrom(c.b + 1); };
-  au.ontimeupdate = () => {
+  const follow = () => {
     if (my !== token || !au.duration) return;
-    const pos = sents[c.a].c + (au.currentTime / au.duration) * total;
-    let j = c.a; while (j < c.b && sents[j + 1].c <= pos) j++;
+    const pos = t2c(au.currentTime + .04);
+    let j = c.a; while (j < c.b && offs[j + 1 - c.a] <= pos) j++;
     if (j !== idx) { setIdx(j); savePos(); }
-    markWordAt(pos - sents[j].c);
+    markWordAt(pos - offs[j - c.a]);
   };
+  au.ontimeupdate = follow;
+  const loop = () => { if (my !== token) return; if (!au.paused) follow(); requestAnimationFrame(loop); };   // akıcı kelime takibi
+  requestAnimationFrame(loop);
+}
+function chunkOffs(c) {        // her cümlenin parça metnindeki başlangıcı (chunkText ile aynı birleştirme)
+  const o = []; let n = 0;
+  for (let k = c.a; k <= c.b; k++) { o.push(n); n += sents[k].t.length + (k < c.b ? (sents[k + 1].g !== sents[k].g || sents[k + 1].p !== sents[k].p ? 2 : 1) : 0); }
+  return o;
+}
+
+/* Ses–metin hizalama: Gemini zaman bilgisi vermiyor. Sesteki duraklamaları bulup
+   cümle sonu/virgül yerlerine oturtuyoruz; aradaki kelimeler hece sayısına göre dağıtılıyor. */
+function parseWav(buf) {
+  const dv = new DataView(buf); let p = 12, rate = 24000, data = null;
+  while (p + 8 <= dv.byteLength) {
+    const id = String.fromCharCode(dv.getUint8(p), dv.getUint8(p + 1), dv.getUint8(p + 2), dv.getUint8(p + 3)), sz = dv.getUint32(p + 4, true);
+    if (id === 'fmt ') rate = dv.getUint32(p + 12, true);
+    if (id === 'data') { data = new Int16Array(buf, p + 8, Math.min(sz, dv.byteLength - p - 8) >> 1); break; }
+    p += 8 + sz + (sz & 1);
+  }
+  return { rate, data };
+}
+async function chunkTiming(c) {
+  const key = akey(c); if (timings.has(key)) return timings.get(key);
+  const blob = blobs.get(key); if (!blob) return null;
+  const buf = await blob.arrayBuffer(); if ((buf.byteLength - 44) % 2) return null;
+  const { rate, data } = parseWav(buf); if (!data || !data.length) return null;
+  const text = chunkText(c), F = Math.round(rate * .01), n = data.length / F | 0, rms = new Float32Array(n);
+  for (let f = 0; f < n; f++) { let s = 0; for (let k = f * F, e = k + F; k < e; k++) s += data[k] * data[k]; rms[f] = Math.sqrt(s / F); }
+  const srt = Float32Array.from(rms).sort(), lo = srt[n * .1 | 0], hi = srt[n * .9 | 0], thr = lo + (hi - lo) * .1;
+  let st = 0; while (st < n && rms[st] < thr) st++;
+  let en = n - 1; while (en > st && rms[en] < thr) en--;
+  const pauses = [];
+  for (let f = st; f <= en; f++) if (rms[f] < thr) { let g = f; while (g <= en && rms[g] < thr) g++; if (g - f >= 12) pauses.push({ s: f / 100, e: g / 100 }); f = g; }
+  const cum = new Float32Array(text.length + 1);
+  for (let k = 0; k < text.length; k++) { const ch = text[k]; cum[k + 1] = cum[k] + (/[aeıioöuüâîûAEIİOÖUÜ]/.test(ch) ? 1 : /\d/.test(ch) ? 1.6 : /\p{L}/u.test(ch) ? .15 : 0); }
+  const T0 = st / 100, T1 = (en + 1) / 100, S = cum[text.length];
+  const knots = [{ ch: 0, t: T0 }]; let lc = 0, lt = T0, used = -1;
+  const re = /([.!?…:;]+["'”»)]*|,)(\s+)/g; let m;
+  while ((m = re.exec(text))) {
+    const pos = m.index + m[1].length, next = pos + m[2].length, strong = m[1] !== ',';
+    if (S - cum[lc] <= 0) break;
+    const est = lt + (cum[pos] - cum[lc]) / (S - cum[lc]) * (T1 - lt), tol = strong ? Math.max(1, (est - lt) * .25) : .5;
+    let best = -1, bd = 1e9;
+    for (let k = used + 1; k < pauses.length; k++) { const d = Math.abs(pauses[k].s - est); if (d < bd) { bd = d; best = k; } if (pauses[k].s > est + tol) break; }
+    if (best >= 0 && bd <= tol && pauses[best].s > lt) { knots.push({ ch: pos, t: pauses[best].s }, { ch: next, t: pauses[best].e }); lc = next; lt = pauses[best].e; used = best; }
+  }
+  knots.push({ ch: text.length, t: Math.max(T1, lt + .01) });
+  const tm = { knots, cum }; timings.set(key, tm); return tm;
+}
+function timeToChar({ knots, cum }, t) {
+  if (t <= knots[0].t) return 0;
+  let i = 0; while (i < knots.length - 2 && knots[i + 1].t <= t) i++;
+  const A = knots[i], B = knots[i + 1], f = Math.min(1, (t - A.t) / Math.max(1e-3, B.t - A.t));
+  if (B.ch === A.ch) return A.ch;
+  const target = cum[A.ch] + f * (cum[B.ch] - cum[A.ch]);
+  let lo = A.ch, hi = B.ch; while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid + 1] < target) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function charToTime({ knots, cum }, ch) {
+  let i = 0; while (i < knots.length - 2 && knots[i + 1].ch <= ch) i++;
+  const A = knots[i], B = knots[i + 1], span = cum[B.ch] - cum[A.ch];
+  return A.t + (span > 0 ? (cum[ch] - cum[A.ch]) / span : 0) * (B.t - A.t);
 }
 function markWordAt(ch) {
   const t = sents[idx].t; ch = Math.floor(ch); if (!(ch >= 0 && ch < t.length)) return;
@@ -715,6 +815,72 @@ function setPlaying(p) {
 function toggle() { if (!cur) return; if (playing) setPlaying(false); else { unlockAudio(); setPlaying(true); speakFrom(idx); } }
 function jump(i) { i = Math.max(0, Math.min(sents.length - 1, i)); if (playing) speakFrom(i); else setIdx(i); savePos(); }
 
+/* ---------- Kitap sayfası görünümü: okunan cümle ve kelime fotoğrafın üstünde ---------- */
+const PV = { on: store.get('pview', true), page: -1, url: null, zoom: 1 };
+const hasPV = () => !!(cur && cur.lay && cur.lay.length);
+function pvMode() {
+  const ok = hasPV(), on = ok && PV.on;
+  $('#pView').hidden = !ok; $('#pImgBox').hidden = !on; $('#pText').hidden = on;
+  $('#pView').innerHTML = on ? '<span>T</span>' : '<span>📖</span>'; $('#pView').title = on ? 'Metin görünümü' : 'Kitap sayfası görünümü';
+  if (on) pvSentence(true);
+}
+$('#pView').onclick = () => { PV.on = !PV.on; store.set('pview', PV.on); pvMode(); if (!PV.on) setIdx(idx, true); };
+$('#piZoom').onclick = () => { PV.zoom = PV.zoom > 1 ? 1 : 2; $('#piWrap').style.width = PV.zoom * 100 + '%'; $('#piZoom').textContent = PV.zoom > 1 ? '－' : '＋'; pvSentence(true); };
+function pvShow(p) {
+  if (PV.page === p) return; PV.page = p;
+  const L = cur.lay[p]; $('#piWrap').style.aspectRatio = L.w + ' / ' + L.h; $('#pImg').scrollTop = 0;
+  $('#piImg').removeAttribute('src');
+  DB.iget(cur.id + '|' + p).catch(() => null).then(blob => {
+    if (PV.page !== p || !blob) return;
+    if (PV.url) URL.revokeObjectURL(PV.url);
+    PV.url = URL.createObjectURL(blob); $('#piImg').src = PV.url;
+  });
+}
+function pvRects(p, a, b) {            // [a,b) aralığındaki kelimelerin kutuları, aynı satırdakiler birleşik
+  const out = [];
+  for (const w of cur.lay[p].words) {
+    if (!(w[1] > a && w[0] < b)) continue;
+    const r = out[out.length - 1], h = w[5] - w[3];
+    if (r && w[2] >= r.x0 && Math.min(w[5], r.y1) - Math.max(w[3], r.y0) > h * .4) { r.x1 = Math.max(r.x1, w[4]); r.y0 = Math.min(r.y0, w[3]); r.y1 = Math.max(r.y1, w[5]); }
+    else out.push({ x0: w[2], y0: w[3], x1: w[4], y1: w[5] });
+  }
+  return out;
+}
+function pvHTML(rs, L, cls) {
+  return rs.map(r => { const pd = (r.y1 - r.y0) * .15, pb = cls === 'pw' ? (r.y1 - r.y0) * .4 : pd;   // alt çizgi harflerin altında kalsın
+    return `<i class="${cls}" style="left:${(r.x0 - pd) / L.w * 100}%;top:${(r.y0 - pd) / L.h * 100}%;width:${(r.x1 - r.x0 + 2 * pd) / L.w * 100}%;height:${(r.y1 - r.y0 + pd + pb) / L.h * 100}%"></i>`; }).join('');
+}
+function pvSentence(center) {
+  if (!hasPV() || !PV.on || !sents[idx]) return;
+  const s = sents[idx], L = cur.lay[s.p]; pvShow(s.p);
+  $('#piSent').innerHTML = s.o == null ? '' : pvHTML(pvRects(s.p, s.o, s.o + s.t.length), L, 'ps');
+  $('#piWord').innerHTML = '';
+  pvFollow($('#piSent').firstElementChild, center);
+}
+function pvWord(ci, len) {
+  if (!hasPV() || !PV.on || !sents[idx]) return;
+  const s = sents[idx]; if (s.o == null) return;
+  $('#piWord').innerHTML = pvHTML(pvRects(s.p, s.o + ci, s.o + ci + len), cur.lay[s.p], 'pw');
+  pvFollow($('#piWord').firstElementChild);
+}
+function pvFollow(el, center) {
+  if (!el) return;
+  const box = $('#pImg'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), to = {};
+  if (center || r.top < b.top + 30 || r.bottom > b.bottom - 50) to.top = box.scrollTop + r.top - b.top - b.height / 3;
+  if (PV.zoom > 1 && (center || r.left < b.left + 10 || r.right > b.right - 10)) to.left = box.scrollLeft + r.left - b.left - b.width / 4;
+  if ('top' in to || 'left' in to) box.scrollTo({ ...to, behavior: center ? 'auto' : 'smooth' });
+}
+$('#piWrap').onclick = e => {          // fotoğrafta bir kelimeye dokun → oradan oku
+  if (!hasPV() || PV.page < 0) return;
+  const L = cur.lay[PV.page], r = $('#piWrap').getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * L.w, y = (e.clientY - r.top) / r.height * L.h;
+  let best = null, bd = 1e9;
+  for (const w of L.words) { const dx = Math.max(w[2] - x, 0, x - w[4]), dy = Math.max(w[3] - y, 0, y - w[5]), d = dx * dx + dy * dy * 4; if (d < bd) { bd = d; best = w; } }
+  if (!best) return;
+  const i = sents.findIndex(s => s.p === PV.page && s.o != null && best[0] >= s.o && best[0] <= s.o + s.t.length);
+  if (i >= 0) jump(i);
+};
+
 /* ---------- Oynatıcı ---------- */
 async function openDoc(id, autoplay) {
   const d = docs.find(x => x.id === id); if (!d) return;
@@ -723,8 +889,9 @@ async function openDoc(id, autoplay) {
     cur = d; sents = buildSentences(d); d.total = sents.length; buildChunks();
     if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: d.title, artist: 'Dinlet', artwork: [{ src: d.thumb || 'icon-512.png', sizes: '512x512' }] });
     idx = Math.min(d.pos || 0, sents.length - 1);
-    renderText();
+    renderText(); PV.page = -1;
   }
+  pvMode();
   d.opened = Date.now(); DB.put(d);
   $('#pTitle').textContent = d.title; $('#pSeek').max = Math.max(0, sents.length - 1);
   $('#player').hidden = false; document.body.style.overflow = 'hidden';
@@ -750,12 +917,14 @@ function setIdx(i, center) {
     const box = $('#pText'), r = curEl.getBoundingClientRect(), b = box.getBoundingClientRect();
     if (center || r.top < b.top + 40 || r.bottom > b.bottom - 60) box.scrollTo({ top: box.scrollTop + r.top - b.top - b.height / 3, behavior: center ? 'auto' : 'smooth' });
   }
+  pvSentence(center);
   updateTime();
 }
 function markWord(ci, len) {
   if (!curEl) return; const t = sents[idx].t;
   if (!len) { const m = t.slice(ci).match(/^[\p{L}\p{N}'’-]+/u); len = m ? m[0].length : 1; }
   curEl.innerHTML = esc(t.slice(0, ci)) + '<mark>' + esc(t.slice(ci, ci + len)) + '</mark>' + esc(t.slice(ci + len));
+  pvWord(ci, len);
 }
 function updateTime() {
   if (!cur || !sents.length) return;
@@ -834,7 +1003,7 @@ $('#docCopy').onclick = async () => { const d = menuDoc(); closeSheets(); try { 
 $('#docDelete').onclick = async () => {
   const d = menuDoc(); if (!confirm(`"${d.title}" silinsin mi?`)) return; closeSheets();
   if (cur === d) { setPlaying(false); cur = null; $('#player').hidden = true; document.body.style.overflow = ''; }
-  await DB.del(d.id); DB.adelDoc(d.id).catch(() => {}); docs = docs.filter(x => x !== d); render();
+  await DB.del(d.id); DB.adelDoc(d.id).catch(() => {}); DB.idelDoc(d.id).catch(() => {}); docs = docs.filter(x => x !== d); render();
 };
 
 /* Ekran kapanınca / sekme değişince konumu kaydet */
