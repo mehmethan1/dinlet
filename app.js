@@ -794,7 +794,7 @@ async function gemFrom(i, my) {
   }
   if (my !== token) return;
   // sonraki parçayı şimdiden hazırla (zaten varsa istek gitmez)
-  if (c.b + 1 < sents.length && !findChunk(c.b + 1)) chunkAudio(chunkFrom(c.b + 1, nextSize(c))).catch(() => {});
+  if (c.b + 1 < sents.length && !findChunk(c.b + 1)) { const nc = chunkFrom(c.b + 1, nextSize(c)); chunkAudio(nc).then(() => setTimeout(() => chunkTiming(nc), 1500)).catch(() => {}); }
   const tm = await chunkTiming(c).catch(() => null); if (my !== token) return;
   au.src = url; au.playbackRate = S.rate; au.defaultPlaybackRate = S.rate;
   const offs = chunkOffs(c), total = chunkText(c).length, before = offs[i - c.a];
@@ -841,28 +841,82 @@ async function chunkTiming(c) {
   const blob = blobs.get(key); if (!blob) return null;
   const buf = await blob.arrayBuffer(); if ((buf.byteLength - 44) % 2) return null;
   const { rate, data } = parseWav(buf); if (!data || !data.length) return null;
-  const text = chunkText(c), F = Math.round(rate * .01), n = data.length / F | 0, rms = new Float32Array(n);
+  const tm = alignAudio(data, rate, chunkText(c)); timings.set(key, tm); return tm;
+}
+/* Tüm parçayı birlikte hizala (dinamik programlama): duraklamalar ile noktalama yerleri arasında
+   konuşma hızına en uygun eşleşme aranır; tek bir yanlış eşleşme sonrakileri kaydırmaz. */
+function alignAudio(data, rate, text) {
+  // 10 ms çerçevelerde ses yüksekliği
+  const F = Math.round(rate * .01), n = data.length / F | 0, rms = new Float32Array(n);
   for (let f = 0; f < n; f++) { let s = 0; for (let k = f * F, e = k + F; k < e; k++) s += data[k] * data[k]; rms[f] = Math.sqrt(s / F); }
   const srt = Float32Array.from(rms).sort(), lo = srt[n * .1 | 0], hi = srt[n * .9 | 0], thr = lo + (hi - lo) * .1;
   let st = 0; while (st < n && rms[st] < thr) st++;
   let en = n - 1; while (en > st && rms[en] < thr) en--;
-  const pauses = [];
-  for (let f = st; f <= en; f++) if (rms[f] < thr) { let g = f; while (g <= en && rms[g] < thr) g++; if (g - f >= 12) pauses.push({ s: f / 100, e: g / 100 }); f = g; }
+  const T0 = st / 100, T1 = (en + 1) / 100;
+  const P = [{ s: T0, e: T0, d: 0 }];
+  for (let f = st; f <= en; f++) if (rms[f] < thr) { let g = f; while (g <= en && rms[g] < thr) g++; if (g - f >= 8) P.push({ s: f / 100, e: g / 100, d: (g - f) / 100 }); f = g; }
+  P.push({ s: T1, e: T1, d: 0 });
+  // metindeki duraklama yerleri
   const cum = new Float32Array(text.length + 1);
   for (let k = 0; k < text.length; k++) { const ch = text[k]; cum[k + 1] = cum[k] + (/[aeıioöuüâîûAEIİOÖUÜ]/.test(ch) ? 1 : /\d/.test(ch) ? 1.6 : /\p{L}/u.test(ch) ? .15 : 0); }
-  const T0 = st / 100, T1 = (en + 1) / 100, S = cum[text.length];
-  const knots = [{ ch: 0, t: T0 }]; let lc = 0, lt = T0, used = -1;
-  const re = /([.!?…:;]+["'”»)]*|,)(\s+)/g; let m;
-  while ((m = re.exec(text))) {
-    const pos = m.index + m[1].length, next = pos + m[2].length, strong = m[1] !== ',';
-    if (S - cum[lc] <= 0) break;
-    const est = lt + (cum[pos] - cum[lc]) / (S - cum[lc]) * (T1 - lt), tol = strong ? Math.max(1, (est - lt) * .25) : .5;
-    let best = -1, bd = 1e9;
-    for (let k = used + 1; k < pauses.length; k++) { const d = Math.abs(pauses[k].s - est); if (d < bd) { bd = d; best = k; } if (pauses[k].s > est + tol) break; }
-    if (best >= 0 && bd <= tol && pauses[best].s > lt) { knots.push({ ch: pos, t: pauses[best].s }, { ch: next, t: pauses[best].e }); lc = next; lt = pauses[best].e; used = best; }
+  const B = [{ pos: 0, next: 0, ty: 0 }];
+  const re = /([.!?…:;]+["'”»)]*|[,—–-])(\s+)/g; let m;
+  while ((m = re.exec(text))) { const pos = m.index + m[1].length; B.push({ pos, next: pos + m[2].length, ty: /\n/.test(m[2]) ? 3 : /[,—–-]/.test(m[1]) ? 1 : 2 }); }
+  B.push({ pos: text.length, next: text.length, ty: 0 });
+  const J = B.length - 1, K = P.length - 1;
+  const SKIPB = [0, .4, 2, 3.5], MATCH = [0, 1.5, 3, 4];
+  const DJ = 12, DK = 12;
+  let r = Math.max(.01, (T1 - T0 - P.reduce((a, p) => a + (p.d > .25 ? p.d : 0), 0)) / Math.max(1, cum[text.length]));
+  let path;
+  for (let it = 0; it < 3; it++) {
+    const cost = new Float64Array((J + 1) * (K + 1)).fill(Infinity), from = new Int32Array((J + 1) * (K + 1)).fill(-1);
+    cost[0] = 0;
+    for (let j = 1; j <= J; j++) for (let k = 1; k <= K; k++) {
+      if ((j === J) !== (k === K)) continue;
+      const p = P[k], b = B[j];
+      const mc = j === J ? 0 : -MATCH[b.ty] * Math.min(1, p.d / (b.ty === 1 ? .25 : .5));
+      let best = Infinity, bi = -1;
+      for (let j0 = Math.max(0, j - DJ); j0 < j; j0++) {
+        let skB = 0; for (let x = j0 + 1; x < j; x++) skB += SKIPB[B[x].ty];
+        const W = cum[b.pos] - cum[B[j0].next];
+        for (let k0 = Math.max(0, k - DK); k0 < k; k0++) {
+          const c0 = cost[j0 * (K + 1) + k0]; if (c0 === Infinity) continue;
+          const D = p.s - P[k0].e; if (D <= 0) continue;
+          let skP = 0; for (let x = k0 + 1; x < k; x++) skP += .3 + P[x].d * 4;
+          const E = r * W, lr = Math.log((D + .15) / (E + .15));
+          const c = c0 + 6 * lr * lr + skB + skP + mc;
+          if (c < best) { best = c; bi = j0 * (K + 1) + k0; }
+        }
+      }
+      cost[j * (K + 1) + k] = best; from[j * (K + 1) + k] = bi;
+    }
+    path = []; for (let x = J * (K + 1) + K; x >= 0; x = from[x]) { path.push([x / (K + 1) | 0, x % (K + 1)]); if (x === 0) break; }
+    path.reverse();
+    // hızı eşleşmelerden yeniden kestir
+    let sd = 0, sw = 0; for (let i = 1; i < path.length; i++) { const [j0, k0] = path[i - 1], [j, k] = path[i]; sd += P[k].s - P[k0].e; sw += cum[B[j].pos] - cum[B[j0].next]; }
+    if (sw > 0) r = sd / sw;
   }
-  knots.push({ ch: text.length, t: Math.max(T1, lt + .01) });
-  const tm = { knots, cum }; timings.set(key, tm); return tm;
+  const knots = [];
+  for (let i = 0; i < path.length; i++) {
+    const [j, k] = path[i];
+    if (i > 0) {                      // aradaki eşleşmeyen duraklamaları kelime arasına yerleştir
+      const [j0, k0] = path[i - 1], a = B[j0].next, z = B[j].pos, t0 = P[k0].e, t1 = P[k].s;
+      let sp = t1 - t0; for (let x = k0 + 1; x < k; x++) sp -= P[x].d;
+      let acc = 0, lastCh = a;
+      for (let x = k0 + 1; x < k; x++) {
+        acc += P[x].s - (x === k0 + 1 ? t0 : P[x - 1].e);
+        const target = cum[a] + (sp > 0 ? acc / sp : 0) * (cum[z] - cum[a]);
+        let ch = a; while (ch < z && cum[ch] < target) ch++;
+        let l = ch, rr = ch; while (l > lastCh && !/\s/.test(text[l])) l--; while (rr < z && !/\s/.test(text[rr])) rr++;
+        const sCh = (ch - l <= rr - ch && /\s/.test(text[l])) ? l : rr;
+        if (sCh > lastCh && sCh < z) { knots.push({ ch: sCh, t: P[x].s }, { ch: sCh + 1, t: P[x].e }); lastCh = sCh + 1; }
+      }
+    }
+    if (j === 0) knots.push({ ch: 0, t: P[k].e });
+    else if (j === J) knots.push({ ch: text.length, t: P[k].s });
+    else knots.push({ ch: B[j].pos, t: P[k].s }, { ch: B[j].next, t: P[k].e });
+  }
+  return { knots, cum };
 }
 function timeToChar({ knots, cum }, t) {
   if (t <= knots[0].t) return 0;
@@ -903,27 +957,73 @@ function setPlaying(p) {
 function toggle() { if (!cur) return; if (playing) setPlaying(false); else { unlockAudio(); setPlaying(true); speakFrom(idx); } }
 function jump(i) { i = Math.max(0, Math.min(sents.length - 1, i)); if (playing) speakFrom(i); else setIdx(i); savePos(); }
 
-/* ---------- Kitap sayfası görünümü: okunan cümle ve kelime fotoğrafın üstünde ---------- */
-const PV = { on: store.get('pview', true), page: -1, url: null, zoom: 1 };
+/* ---------- Kitap sayfası görünümü: sayfalar alt alta, okunan cümle ortada ---------- */
+const PV = { on: store.get('pview', true), page: -1, zoom: store.get('pzoom', 1), built: null, urls: [], userT: 0, io: null };
 const hasPV = () => !!(cur && cur.lay && cur.lay.length);
+const ZMIN = .35, ZMAX = 3;
 function pvMode() {
   const ok = hasPV(), on = ok && PV.on;
   $('#pView').hidden = !ok; $('#pImgBox').hidden = !on; $('#pText').hidden = on;
   $('#pView').innerHTML = on ? '<span>T</span>' : '<span>📖</span>'; $('#pView').title = on ? 'Metin görünümü' : 'Kitap sayfası görünümü';
-  if (on) pvSentence(true);
+  if (on) { pvBuild(); pvSentence(true); }
 }
 $('#pView').onclick = () => { PV.on = !PV.on; store.set('pview', PV.on); pvMode(); if (!PV.on) setIdx(idx, true); };
-$('#piZoom').onclick = () => { PV.zoom = PV.zoom > 1 ? 1 : 2; $('#piWrap').style.width = PV.zoom * 100 + '%'; $('#piZoom').textContent = PV.zoom > 1 ? '－' : '＋'; pvSentence(true); };
-function pvShow(p) {
-  if (PV.page === p) return; PV.page = p;
-  const L = cur.lay[p]; $('#piWrap').style.aspectRatio = L.w + ' / ' + L.h; $('#pImg').scrollTop = 0;
-  $('#piImg').removeAttribute('src');
-  DB.iget(cur.id + '|' + p).catch(() => null).then(blob => {
-    if (PV.page !== p || !blob) return;
-    if (PV.url) URL.revokeObjectURL(PV.url);
-    PV.url = URL.createObjectURL(blob); $('#piImg').src = PV.url;
-  });
+function pvBuild() {                   // tüm sayfaları alt alta diz; resimler göründükçe yüklenir
+  if (PV.built === cur) return;
+  pvClear(); PV.built = cur;
+  $('#piPages').innerHTML = cur.lay.map((L, p) => `<div class="pi-wrap" data-p="${p}" style="aspect-ratio:${L.w} / ${L.h}"><img alt=""><span class="pi-no">${p + 1}</span></div>`).join('');
+  const doc = cur;
+  PV.io = new IntersectionObserver(es => es.forEach(e => {
+    if (!e.isIntersecting) return; const w = e.target, p = +w.dataset.p; PV.io.unobserve(w);
+    DB.iget(doc.id + '|' + p).catch(() => null).then(blob => {
+      if (PV.built !== doc || !blob) return;
+      const u = URL.createObjectURL(blob); PV.urls.push(u); w.querySelector('img').src = u;
+    });
+  }), { root: $('#pImg'), rootMargin: '150% 0px' });
+  $$('#piPages .pi-wrap').forEach(w => PV.io.observe(w));
+  pvZoom(PV.zoom);
 }
+function pvClear() {
+  if (PV.io) PV.io.disconnect(); PV.io = null;
+  PV.urls.forEach(u => URL.revokeObjectURL(u)); PV.urls = []; PV.built = null; PV.page = -1;
+  const keep = [$('#piSent'), $('#piWord')]; $('#piPages').innerHTML = ''; $('#piStash').append(...keep);
+}
+const pvWrap = p => $(`#piPages .pi-wrap[data-p="${p}"]`);
+function pvShow(p) {                   // vurgu katmanlarını okunan sayfaya taşı
+  if (PV.page === p) return; const w = pvWrap(p); if (!w) return;
+  PV.page = p; w.append($('#piSent'), $('#piWord'));
+}
+function pvZoom(z, keep) {             // keep: {x,y} ekranda sabit kalacak nokta (iki parmakla büyütme)
+  z = Math.max(ZMIN, Math.min(ZMAX, z));
+  const box = $('#pImg'), pages = $('#piPages'), b = box.getBoundingClientRect();
+  const k = keep || { x: b.width / 2, y: b.height / 2 };
+  const ow = pages.offsetWidth || 1, oh = pages.offsetHeight || 1;
+  const rx = (box.scrollLeft + k.x - pages.offsetLeft) / ow, ry = (box.scrollTop + k.y - pages.offsetTop) / oh;
+  PV.zoom = z; pages.style.width = z * 100 + '%';
+  box.scrollLeft = pages.offsetLeft + rx * pages.offsetWidth - k.x;
+  box.scrollTop = pages.offsetTop + ry * pages.offsetHeight - k.y;
+  $('#piZoomIn').disabled = z >= ZMAX; $('#piZoomOut').disabled = z <= ZMIN;
+}
+const zoomStep = f => { pvZoom(PV.zoom * f); store.set('pzoom', PV.zoom); PV.userT = 0; pvSentence(true); };
+$('#piZoomIn').onclick = () => zoomStep(1.25);
+$('#piZoomOut').onclick = () => zoomStep(1 / 1.25);
+(() => {                               // iki parmakla büyüt/küçült; elle kaydırınca takip kısa süre durur
+  const box = $('#pImg'); let pinch = null;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  box.addEventListener('touchstart', e => {
+    PV.userT = Date.now();
+    if (e.touches.length === 2) { const b = box.getBoundingClientRect(); pinch = { d: dist(e.touches), z: PV.zoom, x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - b.left, y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - b.top }; }
+  }, { passive: true });
+  box.addEventListener('touchmove', e => {
+    PV.userT = Date.now();
+    if (pinch && e.touches.length === 2) { e.preventDefault(); pvZoom(pinch.z * dist(e.touches) / pinch.d, pinch); }
+  }, { passive: false });
+  box.addEventListener('touchend', e => { PV.userT = Date.now(); if (pinch && e.touches.length < 2) { pinch = null; store.set('pzoom', PV.zoom); } });
+  box.addEventListener('wheel', e => {
+    PV.userT = Date.now();
+    if (e.ctrlKey) { e.preventDefault(); const b = box.getBoundingClientRect(); pvZoom(PV.zoom * Math.exp(-e.deltaY / 300), { x: e.clientX - b.left, y: e.clientY - b.top }); store.set('pzoom', PV.zoom); }
+  }, { passive: false });
+})();
 function pvRects(p, a, b) {            // [a,b) aralığındaki kelimelerin kutuları, aynı satırdakiler birleşik
   const out = [];
   for (const w of cur.lay[p].words) {
@@ -940,33 +1040,45 @@ function pvHTML(rs, L, cls) {
 }
 function pvSentence(center) {
   if (!hasPV() || !PV.on || !sents[idx]) return;
+  pvBuild();
   const s = sents[idx], L = cur.lay[s.p]; pvShow(s.p);
   $('#piSent').innerHTML = s.o == null ? '' : pvHTML(pvRects(s.p, s.o, s.o + s.t.length), L, 'ps');
   $('#piWord').innerHTML = '';
-  pvFollow($('#piSent').firstElementChild, center);
+  pvFollow(center);
 }
 function pvWord(ci, len) {
   if (!hasPV() || !PV.on || !sents[idx]) return;
   const s = sents[idx]; if (s.o == null) return;
   $('#piWord').innerHTML = pvHTML(pvRects(s.p, s.o + ci, s.o + ci + len), cur.lay[s.p], 'pw');
-  pvFollow($('#piWord').firstElementChild);
+  pvFollow(false, $('#piWord').firstElementChild);
 }
-function pvFollow(el, center) {
-  if (!el) return;
-  const box = $('#pImg'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), to = {};
-  if (center || r.top < b.top + 30 || r.bottom > b.bottom - 50) to.top = box.scrollTop + r.top - b.top - b.height / 3;
-  if (PV.zoom > 1 && (center || r.left < b.left + 10 || r.right > b.right - 10)) to.left = box.scrollLeft + r.left - b.left - b.width / 4;
-  if ('top' in to || 'left' in to) box.scrollTo({ ...to, behavior: center ? 'auto' : 'smooth' });
+function pvFollow(force, wordEl) {     // okunan cümleyi ekranın ortasında tut
+  if (!force && Date.now() - PV.userT < 3500) return;     // kullanıcı az önce elle kaydırdı
+  const box = $('#pImg'), b = box.getBoundingClientRect(); if (!b.height) return;
+  const R = [...$('#piSent').children].map(x => x.getBoundingClientRect());
+  let top, bot, left, right;
+  if (R.length) { top = Math.min(...R.map(r => r.top)); bot = Math.max(...R.map(r => r.bottom)); left = Math.min(...R.map(r => r.left)); right = Math.max(...R.map(r => r.right)); }
+  else { const w = pvWrap(sents[idx].p); if (!w) return; const r = w.getBoundingClientRect(); top = r.top; bot = Math.min(r.bottom, r.top + b.height / 2); left = r.left; right = r.right; }
+  const wr = wordEl && wordEl.getBoundingClientRect();
+  if (wr && bot - top > b.height * .6) { top = wr.top; bot = wr.bottom; }          // ekrana sığmayan uzun cümlede kelimeyi izle
+  const to = {}, dy = (top + bot) / 2 - b.top - b.height / 2;
+  if (Math.abs(dy) > (wordEl ? b.height * .12 : 6)) to.top = box.scrollTop + dy;  // kelime için küçük kaymalarda sallanmasın
+  if (box.scrollWidth > box.clientWidth + 2) {
+    const [l, r] = (wr && right - left > b.width * .9) ? [wr.left, wr.right] : [left, right];
+    const dx = (l + r) / 2 - b.left - b.width / 2;
+    if (Math.abs(dx) > (wordEl ? b.width * .25 : 6)) to.left = box.scrollLeft + dx;
+  }
+  if ('top' in to || 'left' in to) box.scrollTo({ ...to, behavior: force ? 'auto' : 'smooth' });
 }
-$('#piWrap').onclick = e => {          // fotoğrafta bir kelimeye dokun → oradan oku
-  if (!hasPV() || PV.page < 0) return;
-  const L = cur.lay[PV.page], r = $('#piWrap').getBoundingClientRect();
+$('#piPages').onclick = e => {         // fotoğrafta bir kelimeye dokun → oradan oku
+  const w = e.target.closest('.pi-wrap'); if (!w || !hasPV()) return;
+  const p = +w.dataset.p, L = cur.lay[p], r = w.getBoundingClientRect();
   const x = (e.clientX - r.left) / r.width * L.w, y = (e.clientY - r.top) / r.height * L.h;
   let best = null, bd = 1e9;
-  for (const w of L.words) { const dx = Math.max(w[2] - x, 0, x - w[4]), dy = Math.max(w[3] - y, 0, y - w[5]), d = dx * dx + dy * dy * 4; if (d < bd) { bd = d; best = w; } }
+  for (const wd of L.words) { const dx = Math.max(wd[2] - x, 0, x - wd[4]), dy = Math.max(wd[3] - y, 0, y - wd[5]), d = dx * dx + dy * dy * 4; if (d < bd) { bd = d; best = wd; } }
   if (!best) return;
-  const i = sents.findIndex(s => s.p === PV.page && s.o != null && best[0] >= s.o && best[0] <= s.o + s.t.length);
-  if (i >= 0) jump(i);
+  const i = sents.findIndex(s => s.p === p && s.o != null && best[0] >= s.o && best[0] <= s.o + s.t.length);
+  if (i >= 0) { PV.userT = 0; jump(i); }
 };
 
 /* ---------- Oynatıcı ---------- */
@@ -977,7 +1089,7 @@ async function openDoc(id, autoplay) {
     cur = d; sents = buildSentences(d); d.total = sents.length; buildChunks();
     if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: d.title, artist: 'Dinlet', artwork: [{ src: d.thumb || 'icon-512.png', sizes: '512x512' }] });
     idx = Math.min(d.pos || 0, sents.length - 1);
-    renderText(); PV.page = -1;
+    renderText(); pvClear();
   }
   pvMode();
   d.opened = Date.now(); DB.put(d);
@@ -996,6 +1108,8 @@ function renderText() {
   $('#pText').innerHTML = h + '</p>';
 }
 let curEl = null;
+const TV = { userT: 0 };      // metin görünümünde elle kaydırma zamanı
+['touchstart', 'touchmove', 'wheel'].forEach(ev => $('#pText').addEventListener(ev, () => TV.userT = Date.now(), { passive: true }));
 function setIdx(i, center) {
   idx = i;
   if (curEl) { curEl.classList.remove('cur'); curEl.textContent = curEl.textContent; }
@@ -1003,7 +1117,8 @@ function setIdx(i, center) {
   if (curEl) {
     curEl.classList.add('cur');
     const box = $('#pText'), r = curEl.getBoundingClientRect(), b = box.getBoundingClientRect();
-    if (center || r.top < b.top + 40 || r.bottom > b.bottom - 60) box.scrollTo({ top: box.scrollTop + r.top - b.top - b.height / 3, behavior: center ? 'auto' : 'smooth' });
+    const to = box.scrollTop + (r.top + r.bottom) / 2 - b.top - b.height / 2;
+    if (center || (Date.now() - TV.userT > 3500 && Math.abs(to - box.scrollTop) > 6)) box.scrollTo({ top: to, behavior: center ? 'auto' : 'smooth' });
   }
   pvSentence(center);
   updateTime();
@@ -1029,7 +1144,7 @@ function updateMini() {
   if (cur) { $('#miniTitle').textContent = cur.title; $('#miniCover').style.backgroundImage = cur.thumb ? `url(${cur.thumb})` : ''; }
 }
 
-$('#pText').onclick = e => { const s = e.target.closest('.s'); if (s) jump(+s.dataset.i); };
+$('#pText').onclick = e => { const s = e.target.closest('.s'); if (s) { TV.userT = 0; jump(+s.dataset.i); } };
 $('#pPlay').onclick = toggle; $('#miniPlay').onclick = toggle;
 $('#pBack').onclick = () => jump(idx - 1); $('#pFwd').onclick = () => jump(idx + 1);
 $('#pSeek').oninput = e => { if (playing) { token++; synth.cancel(); au.pause(); } setIdx(+e.target.value); };
