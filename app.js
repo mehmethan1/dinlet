@@ -32,6 +32,7 @@ const DB = (() => {
     adelDoc: id => tx('readwrite', s => s.delete(IDBKeyRange.bound(id + '|', id + '|￿')), 'audio'),
     iget: k => tx('readonly', s => s.get(k), 'img'),
     iput: (k, blob) => tx('readwrite', s => s.put(blob, k), 'img'),
+    pairs: (id, name) => { const r = IDBKeyRange.bound(id + '|', id + '|\uffff'); return Promise.all([tx('readonly', s => s.getAllKeys(r), name), tx('readonly', s => s.getAll(r), name)]); },
     idelDoc: id => tx('readwrite', s => s.delete(IDBKeyRange.bound(id + '|', id + '|￿')), 'img'),
   };
 })();
@@ -142,6 +143,7 @@ document.addEventListener('click', e => {
   const a = b.dataset.act; closeSheets();
   if (a === 'add') openSheet('#sAdd');
   else if (a === 'file') $('#inFile').click();
+  else if (a === 'import') $('#inImport').click();
   else if (a === 'scan') openScan(true);
   else if (a === 'photos') { openScan(false); $('#inScanPhotos').click(); }
   else if (a === 'paste') { $('#pasteTitle').value = ''; $('#pasteText').value = ''; openSheet('#sPaste'); }
@@ -406,7 +408,8 @@ async function renderPage(pg, scale) {
 }
 $('#inFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) handlePDF(f);
+  if (await isPack(f)) importPack(f);
+  else if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) handlePDF(f);
   else if (f.type.startsWith('image/')) handleImages([f], 'file');
   else addDoc(baseName(f.name), [await f.text()], 'text');
 };
@@ -1208,6 +1211,69 @@ $('#docDelete').onclick = async () => {
   if (cur === d) { setPlaying(false); cur = null; $('#player').hidden = true; document.body.style.overflow = ''; }
   await DB.del(d.id); DB.adelDoc(d.id).catch(() => {}); DB.idelDoc(d.id).catch(() => {}); docs = docs.filter(x => x !== d); render();
 };
+
+/* ---------- Başka cihaza gönder / al: tek bir .dinlet dosyası (kitap + sayfa fotoğrafları + istenirse Gemini sesleri) ---------- */
+const PACK = 'DINLET1\n';
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0).replace('.', ',') + ' MB';
+const SH = { doc: null, img: null, audio: null };
+$('#docExport').onclick = async () => {
+  const d = menuDoc(); closeSheets(); if (!d) return;
+  busy('Hazırlanıyor…', .3);
+  try {
+    const [img, audio] = await Promise.all([DB.pairs(d.id, 'img'), DB.pairs(d.id, 'audio')]);
+    Object.assign(SH, { doc: d, img, audio });
+    const isz = img[1].reduce((a, b) => a + b.size, 0), asz = audio[1].reduce((a, b) => a + b.size, 0);
+    $('#shTitle').textContent = d.title;
+    $('#shInfo').textContent = `${d.pages.length} sayfa${img[0].length ? ', sayfa fotoğraflarıyla' : ''} · ${mb(isz + JSON.stringify(d).length)}. Öbür cihazda Dinlet → Ekle → "Başka cihazdan gelen kitabı aç" ile açılır; kaldığın yer de taşınır.`;
+    $('#shAudioRow').hidden = !audio[0].length;
+    $('#shAudioTxt').textContent = `Hazır Gemini seslerini de ekle (+${mb(asz)}) — öbür cihazda hak harcamaz`;
+    busy(); openSheet('#sShare');
+  } catch (e) { busy(); toast('Hazırlanamadı: ' + e.message); }
+};
+function packFile() {
+  const d = SH.doc, withA = !$('#shAudioRow').hidden && $('#shAudio').checked;
+  const doc = { ...d, pos: cur === d ? idx : d.pos }; if (!withA) delete doc.ac;
+  const files = [], blobs = [];
+  const add = (st, [ks, vs]) => ks.forEach((k, i) => { files.push({ s: st, k, t: vs[i].type, n: vs[i].size }); blobs.push(vs[i]); });
+  add('img', SH.img); if (withA) add('audio', SH.audio);
+  const head = new TextEncoder().encode(JSON.stringify({ v: 1, doc, files }));
+  const name = (d.title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'kitap') + '.dinlet';
+  return new File([PACK, String(head.length).padStart(10, '0'), head, ...blobs], name, { type: 'application/octet-stream' });
+}
+function saveFile(f) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+$('#shSend').onclick = () => {                 // paylaşım menüsü dokunuşun içinde açılmalı (iOS), o yüzden beklemeden
+  const f = packFile();
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    navigator.share({ files: [f], title: SH.doc.title }).then(() => closeSheets()).catch(e => { if (e.name !== 'AbortError') { saveFile(f); closeSheets(); } });
+  } else { saveFile(f); closeSheets(); toast('Dosya indirildi, öbür cihaza gönderebilirsin'); }
+};
+$('#shSave').onclick = () => { saveFile(packFile()); closeSheets(); };
+async function isPack(f) { return /\.dinlet$/i.test(f.name) || (await f.slice(0, PACK.length).text().catch(() => '')) === PACK; }
+async function importPack(f) {
+  busy('Kitap açılıyor…', .2);
+  try {
+    if ((await f.slice(0, PACK.length).text()) !== PACK) throw new Error('Bu bir Dinlet dosyası değil');
+    const hl = +(await f.slice(PACK.length, PACK.length + 10).text()), o0 = PACK.length + 10;
+    const { doc, files } = JSON.parse(new TextDecoder().decode(await f.slice(o0, o0 + hl).arrayBuffer()));
+    if (!doc || !doc.id || !Array.isArray(doc.pages)) throw new Error('Dosya bozuk');
+    let o = o0 + hl;
+    for (let i = 0; i < files.length; i++) {
+      const x = files[i], b = new Blob([await f.slice(o, o + x.n).arrayBuffer()], { type: x.t }); o += x.n;
+      if (!x.k.startsWith(doc.id + '|')) continue;
+      await (x.s === 'img' ? DB.iput(x.k, b) : x.s === 'audio' ? DB.aput(x.k, b) : null);
+      busy('Kitap açılıyor…', .2 + .8 * (i + 1) / files.length);
+    }
+    const old = docs.find(x => x.id === doc.id);
+    if (old) { if (cur === old) { setPlaying(false); cur = null; $('#player').hidden = true; document.body.style.overflow = ''; } docs = docs.filter(x => x !== old); }
+    doc.opened = Date.now(); doc.total = buildSentences(doc).length;
+    await DB.put(doc); docs.push(doc); busy(); render();
+    toast(old ? 'Kitap güncellendi' : 'Kitap eklendi 📚');
+  } catch (e) { busy(); toast('Açılamadı: ' + e.message, 4000); }
+}
+$('#inImport').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPack(f); };
 
 /* Ekran kapanınca / sekme değişince konumu kaydet */
 document.addEventListener('visibilitychange', () => { if (document.hidden && cur) { cur.pos = idx; DB.put(cur); } });

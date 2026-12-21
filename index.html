@@ -99,6 +99,7 @@
   <button class="row" data-act="scan">📷 Kamerayla sayfa tara</button>
   <button class="row" data-act="photos">🖼 Fotoğraflardan seç</button>
   <button class="row" data-act="file">📄 Dosya aktar (PDF, TXT, resim)</button>
+  <button class="row" data-act="import">📥 Başka cihazdan gelen kitabı aç (.dinlet)</button>
   <button class="row" data-act="link">🔗 Bağlantı yapıştır</button>
   <button class="row" data-act="paste">T Metin yaz veya yapıştır</button>
   <button class="row" data-act="dictate">🎙 Sesle yazdır</button>
@@ -155,7 +156,16 @@
   <button class="row" id="docRename">✎ Yeniden adlandır</button>
   <button class="row" id="docRestart">↺ Baştan başla</button>
   <button class="row" id="docCopy">⧉ Metni kopyala</button>
+  <button class="row" id="docExport">📤 Başka cihaza gönder (AirDrop / dosya)</button>
   <button class="row danger" id="docDelete">🗑 Sil</button>
+</div>
+
+<div class="sheet" id="sShare" hidden>
+  <h3 id="shTitle"></h3>
+  <p class="sh-info" id="shInfo"></p>
+  <label class="sh-chk" id="shAudioRow"><input type="checkbox" id="shAudio" checked> <span id="shAudioTxt"></span></label>
+  <button class="primary" id="shSend">📤 Paylaş / AirDrop</button>
+  <button class="row" id="shSave">💾 Dosya olarak kaydet</button>
 </div>
 
 <!-- Çok sayfalı tarama -->
@@ -208,7 +218,8 @@
 </div>
 <div id="toast" class="toast" hidden></div>
 
-<input type="file" id="inFile" accept=".pdf,.txt,.md,application/pdf,text/plain,image/*" hidden>
+<input type="file" id="inFile" accept=".pdf,.txt,.md,.dinlet,application/pdf,text/plain,image/*" hidden>
+<input type="file" id="inImport" hidden>
 <input type="file" id="inScan" accept="image/*" capture="environment" hidden>
 <input type="file" id="inPhotos" accept="image/*" multiple hidden>
 <input type="file" id="inScanPhotos" accept="image/*" multiple hidden>

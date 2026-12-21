@@ -161,3 +161,6 @@ main{padding:0 16px;max-width:720px;margin:0 auto}
 .pi-zoom{position:absolute;right:10px;bottom:10px;display:flex;flex-direction:column;gap:8px}
 .pi-zoom button{width:42px;height:42px;border-radius:50%;background:#000b;color:#fff;font-size:22px;box-shadow:0 2px 8px #0008}
 .pi-zoom button:disabled{opacity:.35}
+.sh-info{margin:0;color:var(--mut);font-size:14px;line-height:1.5}
+.sheet .sh-chk{flex-direction:row;align-items:center;gap:10px;color:inherit;font-size:15px;line-height:1.35}
+.sh-chk input{width:20px;height:20px;accent-color:var(--acc)}
