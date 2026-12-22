@@ -207,3 +207,13 @@ main{padding:0 16px;max-width:720px;margin:0 auto}
 .st-table td,.st-table th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:right}
 .st-table td:first-child,.st-table th:first-child{text-align:left}
 .st-table td{color:var(--tx)}
+/* Klasörler */
+#fNew{align-self:flex-start;margin-top:10px}
+.fbar{display:flex;align-items:center;gap:8px;margin:12px 0 4px}
+.fbar b{flex:1;min-width:0;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fbar #fBack{font-size:26px;line-height:1}
+.fbar .chip{background:var(--acc)}
+.liblist .fcv{flex:0 0 46px;height:60px;border-radius:8px;background:var(--card2);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:22px;gap:2px}
+.liblist .fcv b{font-size:12px;color:var(--mut);font-weight:600}
+.fd-list{display:flex;flex-direction:column;gap:8px}
+.fd-list small{color:var(--mut)}

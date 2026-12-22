@@ -47,6 +47,7 @@ let docs = [];
 let cur = null;            // açık belge
 let sents = [];            // {t, p, g, c (kümülatif karakter)}
 let idx = 0, playing = false, token = 0, filter = 'all';
+let folder = null, addTo = null;   // kütüphanede açık klasör; yeni eklenen kitabın gideceği klasör
 const S = { rate: store.get('rate', 1), voice: store.get('voice', ''), font: store.get('font', 18),
   engine: store.get('engine', 'device'), gvoice: store.get('gvoice', 'Kore'), gmodel: store.get('gmodel', 'gemini-3.8-flash-tts'), gkey: store.get('gkey', '') };
 // Anahtar bağlantıyla da gelebilir: …/dinlet/#gkey=XXXX (sunucuya gitmez, kaydedilip adresten silinir)
@@ -122,15 +123,30 @@ function render() {
     `<button class="rc" data-id="${d.id}">${coverHTML(d)}<span>${esc(d.title)}</span></button>`).join('')
     : '<div class="empty">Henüz bir şey yok. Aşağıdan bir sayfa tara ya da metin ekle.</div>';
   const q = $('#search').value.trim().toLocaleLowerCase('tr');
+  if (folder && !folderNames().includes(folder)) folder = null;
+  $('#fBar').hidden = !folder; $('#fNew').hidden = !!folder; if (folder) $('#fName').textContent = '📁 ' + folder;
   const list = docs.filter(d => (filter === 'all' || d.kind === filter || (filter === 'text' && d.kind === 'link'))
-    && (!q || d.title.toLocaleLowerCase('tr').includes(q)));
-  $('#libList').innerHTML = list.length ? list.map(d => `<li data-id="${d.id}">${coverHTML(d)}
-    <div class="info"><b>${esc(d.title)}</b><small>%${pct(d)} · ${ago(d.opened || d.created)} · ${kindLbl[d.kind] || ''}</small></div>
-    <button class="icon-btn more" data-id="${d.id}">⋯</button></li>`).join('') : '<li class="empty">Sonuç yok</li>';
+    && (!q || d.title.toLocaleLowerCase('tr').includes(q))
+    && (folder ? d.folder === folder : q || !d.folder));
+  if (folder) list.sort(byOrder);
+  let fh = '';
+  if (!folder) {
+    const fs = folderNames().filter(n => !q || n.toLocaleLowerCase('tr').includes(q));
+    fh = fs.map(n => { const ds = inFolder(n), tot = ds.reduce((a, d) => a + (d.total || 0), 0), done = ds.reduce((a, d) => a + Math.min(d.pos || 0, d.total || 0), 0);
+      return `<li class="fd" data-f="${esc(n)}"><div class="fcv">📁<b>${ds.length}</b></div>
+      <div class="info"><b>${esc(n)}</b><small>${ds.length} kitap${tot ? ' · %' + Math.round(100 * done / tot) : ''}</small></div>
+      <button class="icon-btn fmore" data-f="${esc(n)}">⋯</button></li>`; }).join('');
+  }
+  const dh = list.map((d, i) => `<li data-id="${d.id}">${coverHTML(d)}
+    <div class="info"><b>${folder ? (i + 1) + '. ' : ''}${esc(d.title)}</b><small>%${pct(d)} · ${ago(d.opened || d.created)} · ${kindLbl[d.kind] || ''}${!folder && d.folder ? ' · 📁 ' + esc(d.folder) : ''}</small></div>
+    <button class="icon-btn more" data-id="${d.id}">⋯</button></li>`).join('');
+  $('#libList').innerHTML = fh + dh || `<li class="empty">${folder ? 'Klasör boş. ⋯ menüsünden kitap ekle ya da ＋ ile tara.' : 'Sonuç yok'}</li>`;
   updateMini();
 }
 $('#recent').onclick = e => { const b = e.target.closest('[data-id]'); if (b) openDoc(b.dataset.id); };
 $('#libList').onclick = e => {
+  const fm = e.target.closest('.fmore'); if (fm) return folderMenu(fm.dataset.f);
+  const fd = e.target.closest('li.fd'); if (fd) { folder = fd.dataset.f; $('#search').value = ''; render(); scrollTo(0, 0); return; }
   const m = e.target.closest('.more'); if (m) return docMenu(m.dataset.id);
   const li = e.target.closest('li[data-id]'); if (li) openDoc(li.dataset.id);
 };
@@ -140,7 +156,9 @@ $$('.nav').forEach(n => n.onclick = () => { $$('.nav').forEach(x => x.classList.
 
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const a = b.dataset.act; closeSheets();
+  const a = b.dataset.act;
+  if (!b.closest('#sAdd')) addTo = !$('#vLib').hidden && folder ? folder : null;   // klasör açıkken eklenen kitap oraya gider
+  closeSheets();
   if (a === 'add') openSheet('#sAdd');
   else if (a === 'file') $('#inFile').click();
   else if (a === 'import') $('#inImport').click();
@@ -158,6 +176,7 @@ async function addDoc(title, pages, kind, thumb, lay, imgs) {
   if (!pages.length) { toast('Okunacak yazı bulunamadı'); return; }
   const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: title || pages[0].slice(0, 40), kind, thumb: thumb || '',
     pages, created: Date.now(), opened: Date.now(), pos: 0 };
+  if (addTo && folderNames().includes(addTo)) d.folder = addTo;
   if (lay) { d.lay = lay; await Promise.all(imgs.map((b, i) => DB.iput(d.id + '|' + i, b))); }
   d.total = buildSentences(d).length;
   await DB.put(d); docs.push(d); render();
@@ -665,7 +684,13 @@ function pickVoice() {
 function speakFrom(i) {
   if (!synth) return toast('Bu tarayıcı sesli okumayı desteklemiyor');
   const my = ++token; const busySynth = synth.speaking || synth.pending; synth.cancel();
-  if (i >= sents.length) { setPlaying(false); idx = sents.length - 1; savePos(); toast('Bitti 🎉'); return; }
+  if (i >= sents.length) {
+    setPlaying(false); idx = sents.length - 1; savePos();
+    const nx = nextInFolder(cur);
+    if (nx) { if ((nx.pos || 0) >= (nx.total || 1) - 1) nx.pos = 0; toast('Sıradaki: ' + nx.title); openDoc(nx.id, true); }
+    else toast('Bitti 🎉');
+    return;
+  }
   if (S.engine === 'gemini' && S.gkey) return gemFrom(i, my);
   setIdx(i);
   const u = new SpeechSynthesisUtterance(sents[i].t);
@@ -1221,6 +1246,7 @@ let menuId = null;
 function docMenu(id) {
   menuId = id; const d = docs.find(x => x.id === id); $('#docTitle').textContent = d.title;
   $('#docReocr').hidden = !d.lay;
+  $('#docFolder').textContent = d.folder ? '📁 Klasör: ' + d.folder + ' (değiştir)' : '📁 Klasöre koy';
   let info = '';
   if (d.lay) { const g = d.lay.filter(L => L.src === 'gem').length, e = d.lay.filter(L => L.src === 'edit').length, o = d.lay.filter(L => !L.src).length;
     info = 'Yazı tanıma: ' + [g && `${g} sayfa Gemini`, d.lay.length - g - e - o && `${d.lay.length - g - e - o} sayfa telefon`, e && `${e} sayfa elle düzeltildi`, o && `${o} sayfa eski yöntem`].filter(Boolean).join(', '); }
@@ -1288,6 +1314,82 @@ $('#docDelete').onclick = async () => {
   const d = menuDoc(); if (!confirm(`"${d.title}" silinsin mi?`)) return; closeSheets();
   if (cur === d) { setPlaying(false); cur = null; $('#player').hidden = true; document.body.style.overflow = ''; }
   await DB.del(d.id); DB.adelDoc(d.id).catch(() => {}); DB.idelDoc(d.id).catch(() => {}); docs = docs.filter(x => x !== d); render();
+};
+
+/* ---------- Klasörler: kitap d.folder = klasör adı; boş klasörler de saklanır ---------- */
+const byOrder = (a, b) => a.created - b.created;
+function folderNames() {
+  const set = new Set(store.get('folders', [])); docs.forEach(d => d.folder && set.add(d.folder));
+  return [...set].sort((a, b) => a.localeCompare(b, 'tr'));
+}
+const inFolder = n => docs.filter(d => d.folder === n).sort(byOrder);
+function nextInFolder(d) {
+  if (!d || !d.folder) return null;
+  const ds = inFolder(d.folder), i = ds.indexOf(d); return ds[i + 1] || null;
+}
+function saveFolders(add, drop) {
+  const f = store.get('folders', []).filter(n => n !== drop); if (add && !f.includes(add)) f.push(add); store.set('folders', f);
+}
+function askName(old) {
+  const n = (prompt('Klasör adı', old || '') || '').trim(); if (!n || n === old) return null;
+  if (folderNames().includes(n) && !confirm(`"${n}" adında bir klasör zaten var. Birleştirilsin mi?`)) return null;
+  return n;
+}
+async function setFolder(ds, n) {
+  for (const d of ds) { if (n) d.folder = n; else delete d.folder; await DB.put(d); }
+  if (n) saveFolders(n); render();
+}
+$('#fBack').onclick = () => { folder = null; render(); };
+$('#fMore').onclick = () => folder && folderMenu(folder);
+$('#fPlay').onclick = () => {
+  const ds = inFolder(folder); if (!ds.length) return toast('Klasör boş');
+  let d = ds.find(x => (x.pos || 0) < (x.total || 1) - 1);
+  if (!d) { ds.forEach(x => x.pos = 0); d = ds[0]; }
+  openDoc(d.id, true);
+};
+/* Kitap menüsünden: hangi klasöre */
+$('#docFolder').onclick = () => {
+  const d = menuDoc(); if (!d) return;
+  const fs = folderNames();
+  $('#fdList').innerHTML = fs.length ? fs.map(n => `<button class="row" data-f="${esc(n)}">${n === d.folder ? '✓ ' : '📁 '}${esc(n)}</button>`).join('') : '<p class="hint">Henüz klasör yok.</p>';
+  $('#fdOut').hidden = !d.folder; openSheet('#sFolder');
+};
+$('#fdList').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; const d = menuDoc(); closeSheets(); setFolder([d], b.dataset.f); toast('📁 ' + b.dataset.f + ' klasörüne kondu'); };
+$('#fdNew').onclick = () => { const d = menuDoc(); const n = askName(); if (!n) return; closeSheets(); setFolder([d], n); toast('📁 ' + n + ' klasörüne kondu'); };
+$('#fdOut').onclick = () => { const d = menuDoc(); closeSheets(); setFolder([d], null); toast('Klasörden çıkarıldı'); };
+/* Yeni klasör / klasöre kitap ekle: işaretli liste */
+const FP = { name: null };
+function openPick(name) {
+  FP.name = name;
+  $('#fpTitle').textContent = name ? name + ' klasörüne ekle' : 'Yeni klasör';
+  $('#fpNameL').hidden = !!name; $('#fpName').value = '';
+  const ds = docs.filter(d => !name || d.folder !== name).sort((a, b) => !!a.folder - !!b.folder || byOrder(a, b));
+  $('#fpHint').hidden = !ds.length;
+  $('#fpList').innerHTML = ds.map(d => `<label class="sh-chk"><input type="checkbox" value="${d.id}"><span>${esc(d.title)}${d.folder ? ` <small>· 📁 ${esc(d.folder)}</small>` : ''}</span></label>`).join('') || '<p class="hint">Eklenecek kitap yok.</p>';
+  openSheet('#sFPick'); if (!name) setTimeout(() => $('#fpName').focus(), 50);
+}
+$('#fNew').onclick = () => openPick(null);
+$('#fpSave').onclick = async () => {
+  let n = FP.name;
+  if (!n) { n = $('#fpName').value.trim(); if (!n) return toast('Klasöre bir ad ver'); }
+  const ids = $$('#fpList input:checked').map(x => x.value);
+  closeSheets(); saveFolders(n); await setFolder(docs.filter(d => ids.includes(d.id)), n);
+  folder = n; render(); scrollTo(0, 0);
+  toast(ids.length ? `📁 ${n}: ${ids.length} kitap kondu` : `📁 ${n} oluşturuldu`);
+};
+/* Klasör menüsü */
+let fmName = null;
+function folderMenu(n) { fmName = n; $('#fmTitle').textContent = '📁 ' + n; openSheet('#sFMenu'); }
+$('#fmAdd').onclick = () => openPick(fmName);
+$('#fmScan').onclick = () => { closeSheets(); addTo = fmName; folder = fmName; render(); openScan(true); };
+$('#fmRename').onclick = async () => {
+  const o = fmName, n = askName(o); closeSheets(); if (!n) return;
+  saveFolders(n, o); await setFolder(inFolder(o), n); if (folder === o) folder = n; render();
+};
+$('#fmDelete').onclick = async () => {
+  const o = fmName, ds = inFolder(o);
+  if (!confirm(`"${o}" klasörü silinsin mi?${ds.length ? ` İçindeki ${ds.length} kitap kütüphanede kalır.` : ''}`)) return;
+  closeSheets(); saveFolders(null, o); if (folder === o) folder = null; await setFolder(ds, null);
 };
 
 /* ---------- Başka cihaza gönder / al: tek bir .dinlet dosyası (kitap + sayfa fotoğrafları + istenirse Gemini sesleri) ---------- */

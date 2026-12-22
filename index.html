@@ -40,6 +40,13 @@
     <div class="libhead">
       <h1>Kütüphane</h1>
       <input id="search" type="search" placeholder="Ara">
+      <button class="chip" id="fNew">＋ Klasör</button>
+    </div>
+    <div class="fbar" id="fBar" hidden>
+      <button class="icon-btn" id="fBack" aria-label="Geri">‹</button>
+      <b id="fName"></b>
+      <button class="chip" id="fPlay">▶ Sırayla dinle</button>
+      <button class="icon-btn" id="fMore" aria-label="Klasör menüsü">⋯</button>
     </div>
     <div class="chips" id="chips">
       <button class="chip on" data-f="all">Tümü</button>
@@ -174,11 +181,36 @@
   <p class="hint" id="docInfo" hidden></p>
   <button class="row" id="docFix">✏️ Metni düzelt (yanlış okunan kelimeler)</button>
   <button class="row" id="docReocr">🔍 Sayfaları yeniden oku (daha doğru)</button>
+  <button class="row" id="docFolder">📁 Klasöre koy</button>
   <button class="row" id="docRename">✎ Yeniden adlandır</button>
   <button class="row" id="docRestart">↺ Baştan başla</button>
   <button class="row" id="docCopy">⧉ Metni kopyala</button>
   <button class="row" id="docExport">📤 Başka cihaza gönder (AirDrop / dosya)</button>
   <button class="row danger" id="docDelete">🗑 Sil</button>
+</div>
+
+<div class="sheet" id="sFolder" hidden>
+  <h3>Hangi klasöre?</h3>
+  <div id="fdList" class="fd-list"></div>
+  <button class="row" id="fdNew">＋ Yeni klasör</button>
+  <button class="row" id="fdOut">↩ Klasörden çıkar</button>
+</div>
+
+<div class="sheet" id="sFPick" hidden>
+  <h3 id="fpTitle">Yeni klasör</h3>
+  <label id="fpNameL">Klasör adı<input id="fpName" type="text" placeholder="Örn. Suç ve Ceza"></label>
+  <p class="hint" id="fpHint">İçine koyacağın kitapları seç (sonra da ekleyebilirsin):</p>
+  <div id="fpList" class="fd-list"></div>
+  <button class="primary" id="fpSave">Kaydet</button>
+</div>
+
+<div class="sheet" id="sFMenu" hidden>
+  <h3 id="fmTitle"></h3>
+  <p class="hint">Kitaplar eklenme sırasıyla dizilir; biri bitince sıradaki kendiliğinden başlar.</p>
+  <button class="row" id="fmAdd">＋ Kütüphaneden kitap ekle</button>
+  <button class="row" id="fmScan">📷 Bu klasöre yeni sayfa tara</button>
+  <button class="row" id="fmRename">✎ Yeniden adlandır</button>
+  <button class="row danger" id="fmDelete">🗑 Klasörü sil (kitaplar silinmez)</button>
 </div>
 
 <div class="sheet" id="sFix" hidden>
